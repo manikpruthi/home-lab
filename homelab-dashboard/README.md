@@ -59,8 +59,9 @@ aggregates them at the edge, and Slack gets the alerts.
   was reading from the boot SSD, which made that drive look busy all the time.
 - **Details** — every node opens its details. On a phone they slide in as their own screen with a
   "‹ Map" back button; the phone's back gesture or button works too, and Previous / Next buttons step
-  through the map without going back. On a laptop they sit in a column beside the map and simply follow
-  what is selected (no close button: there is nothing to close). Each screen starts with the link that
+  through the map without going back. On a laptop they sit in a column that runs the full height beside
+  the header and the map, so it always fits the window and its last line can be scrolled into view, and
+  simply follows what is selected (no close button: there is nothing to close). Each screen starts with the link that
   node stands for, drawn like the map (Pi ⇄ VM, Pi ⇄ drive, Pi ⇄ internet, with live dots and rates),
   then key numbers and a flat list. The selection is in the URL (`#vm2`, `#disk:wd`, `#notifications`),
   so a link opens straight to it.
@@ -78,7 +79,12 @@ aggregates them at the edge, and Slack gets the alerts.
 - **Pi power** — board power draw in watts (sum of the Pi 5 PMIC rails; the USB drives are powered
   separately and not included) and the 5 V supply voltage, amber below 4.95 V and red below 4.8 V.
 - **Internet** — IPv4, IPv6 and DNS checks, latency to 1.1.1.1, the 24-hour IPv6 history from
-  `uptime-monitor`, and today's / this month's traffic from vnstat.
+  `uptime-monitor`, and today's / this month's traffic from vnstat. The IPv6 chart folds 480 checks (one
+  every 3 minutes) into 96 bars; tap, drag along it or hover to read each bar's time range and which
+  checks failed, and the list under it gives every outage with its start, length and recovery time.
+- **Readable trend charts** — the small charts under CPU temperature, memory and VM CPU steal show the
+  last five readings; tap or hover one to read its value and when it was taken (`_trends.at`; readings
+  from before this was added say "reading n of 5").
 - **PiVPN and Tailscale** — each PiVPN client with online state (handshake in the last 3 minutes), last
   seen and data used; Tailscale state, peers online, and "idle" when they are online but sending nothing.
 - **Notifications** — the bell opens one switch per alert category (machine unreachable, compute,
@@ -117,6 +123,8 @@ aggregates them at the edge, and Slack gets the alerts.
 | Switch inside an alert card | Mutes / unmutes that alert's category |
 | Refresh (top right) | Polls all hosts now; asks for the admin user and password every time |
 | Tap the IPv6 strip | Opens the Internet details |
+| Tap, drag or hover the IPv6 chart (Internet details) | Shows that bar's time range and any failed checks |
+| Tap or hover a small trend chart | Shows that reading's value and time |
 | Network / Services (above the map) | Switches maps; the choice is remembered on this device |
 | Tap "backups" or "imports" by the drives | Opens the backups screen |
 | Done (laptop, Notifications) | Returns to the node you were on |
@@ -334,7 +342,7 @@ arguments) is unchanged.
 | Method & path | Auth | Description |
 |---|---|---|
 | `GET /` | — | Dashboard HTML (no-store) |
-| `GET /api/data` | — | Cached snapshot (the Pi entry also carries `_tunnel_rates`: bytes/s per tunnel since the previous poll, and `_rates`: bytes/s for every `counters` key plus `_window_s`, the span they average over) + `ipv6_monitor` (`state`, `since`, `last_check`, `stale`, last 24 h of `history`) + `_mutes` + `_alerts` (categorised, with `muted` flag; includes the IPv6 alert); refreshes in the background if stale |
+| `GET /api/data` | — | Cached snapshot (the Pi entry also carries `_tunnel_rates`: bytes/s per tunnel since the previous poll, and `_rates`: bytes/s for every `counters` key plus `_window_s`, the span they average over) + `ipv6_monitor` (`state`, `since`, `last_check`, `stale`, last 24 h of `history`) + `_trends` (last five `temp`/`ram` readings for the Pi, `steal` for each VM, and `at`: when each was taken, epoch seconds) + `_mutes` + `_alerts` (categorised, with `muted` flag; includes the IPv6 alert); refreshes in the background if stale |
 | `GET /api/data?force=all\|pi5\|vms` | admin | Forces a live poll for that target set (no Slack); any other value is a 400 |
 | `POST /api/mute` | admin | Body `{ "category": "global\|compute\|storage\|network\|services", "muted": true\|false }` sets the mute; without `muted` it toggles. Unknown category or a non-boolean `muted` is a 400 |
 

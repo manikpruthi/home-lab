@@ -131,11 +131,14 @@ async function fetchHealth(host, headers) {
 
 const appendTrend = (arr = [], val) => [...arr, parseFloat(val) || 0].slice(-5);
 
-function trendsFor(host, old, fresh) {
+// `at` holds when each reading was taken (epoch seconds), so the page can say when a value was seen.
+// Snapshots from before it existed have fewer times than readings; the page lines them up from the end.
+function trendsFor(host, old, fresh, now) {
+  const at = appendTrend(old.at, Math.round(new Date(now).getTime() / 1000));
   if (host.id === 'pi5') {
-    return { temp: appendTrend(old.temp, fresh.system.temp), ram: appendTrend(old.ram, fresh.system.ram_pct) };
+    return { temp: appendTrend(old.temp, fresh.system.temp), ram: appendTrend(old.ram, fresh.system.ram_pct), at };
   }
-  return { steal: appendTrend(old.steal, fresh.system.cpu_steal) };
+  return { steal: appendTrend(old.steal, fresh.system.cpu_steal), at };
 }
 
 // Average bytes/s through each WireGuard tunnel since the previous poll, from the
@@ -179,7 +182,7 @@ function mergeHost(host, old = {}, fresh, now) {
       fresh._tunnel_rates = tunnelRates(old, fresh, now);
       fresh._rates = counterRates(old, fresh, now);
     }
-    fresh._trends = trendsFor(host, old._trends || {}, fresh);
+    fresh._trends = trendsFor(host, old._trends || {}, fresh, now);
     fresh._meta = { fetched_at: now, attempted_at: now };
     fresh._online = true;
     return fresh;
@@ -423,8 +426,12 @@ function renderPage(env) {
     button { font:inherit; color:inherit; }
     .mono { font-family:var(--mono); font-variant-numeric:tabular-nums; }
 
-    .app { max-width:1180px; margin:0 auto; padding:16px 16px 40px; display:grid; grid-template-columns:minmax(0,1fr) 400px; gap:28px; }
-    header { grid-column:1 / -1; display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+    /* Wide screens: the details column runs the full height beside the header and the map, so at any
+       scroll position it starts 16px from the top of the window and ends 16px from the bottom.
+       (Below the header it started 93px down but was a window tall, so its end was out of reach.)
+       The 16px bottom padding matches its sticky top, so it is never pushed up at the end of the page. */
+    .app { max-width:1180px; margin:0 auto; padding:16px; display:grid; grid-template-columns:minmax(0,1fr) 400px; grid-template-rows:auto 1fr; column-gap:28px; row-gap:20px; }
+    header { grid-column:1; display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
     h1 { margin:0; font-size:23px; font-weight:700; letter-spacing:-.3px; line-height:1.2; }
     h1 em { font-style:normal; color:var(--bad); }
     h1 .ok { color:var(--good); }
@@ -473,7 +480,15 @@ function renderPage(env) {
     .axis { display:flex; justify-content:space-between; font:11px var(--mono); color:var(--faint); margin-top:4px; }
 
     /* ---- details: a side column on wide screens, a full screen pushed over the map on phones ---- */
-    .sheet { background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:22px 22px 18px; align-self:start; position:sticky; top:16px; max-height:calc(100vh - 32px); overflow:auto; overscroll-behavior:contain; }
+    .sheet { grid-column:2; grid-row:1 / span 2; background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:22px 22px 18px; align-self:start; position:sticky; top:16px; max-height:calc(100vh - 32px); overflow:auto; overscroll-behavior:contain; }
+    /* Charts you can tap or drag along (or hover with a mouse) to read a time and value. */
+    .scrub { touch-action:pan-y; cursor:crosshair; -webkit-tap-highlight-color:transparent; }
+    .scrub.picked rect:not(.on) { opacity:.4; }
+    .scrub .mk { display:none; }
+    .scrub.picked .mk { display:inline; }
+    .readout { font:12px var(--mono); color:var(--sub); margin-top:6px; min-height:17px; }
+    .readout.hint { color:var(--faint); font-family:'Public Sans', sans-serif; }
+    .stat .readout { margin-top:2px; font-size:11px; }
     .sheet:empty { display:none; }
     .navbar, .pager { display:none; }
     .d-head { display:flex; align-items:flex-start; gap:12px; margin-bottom:18px; }
@@ -549,6 +564,8 @@ function renderPage(env) {
     .sw[aria-checked="true"] { background:var(--warn); }
     .sw[aria-checked="true"]::after { transform:translateX(18px); background:#1b1306; }
     .sw:disabled { opacity:.5; }
+    /* The switch looks 26px tall but answers taps across a finger-sized 44px area. */
+    .sw::before { content:''; position:absolute; inset:-9px -6px; }
     .mute-row { display:flex; align-items:center; gap:12px; font-size:14px; }
     .mute-row .k { flex:1; }
     .note { font-size:12.5px; color:var(--sub); margin:12px 2px 0; }
@@ -564,11 +581,12 @@ function renderPage(env) {
     .loading { color:var(--sub); text-align:center; padding:60px 0; }
 
     @media (max-width: 860px) {
-      .app { grid-template-columns:1fr; padding:14px 12px 28px; gap:10px; }
+      .app { grid-template-columns:1fr; grid-template-rows:none; padding:14px 12px 28px; gap:10px; }
+      header { grid-column:1 / -1; }
       h1 { font-size:20px; }
       /* Details slide in over the map as their own screen; the phone's back gesture or "Map" returns.
          align-self:normal undoes the column's "start", which would size a fixed box to its content. */
-      .sheet { position:fixed; inset:0; align-self:normal; max-height:none; border:0; border-radius:0; background:var(--bg); padding:0 18px calc(26px + env(safe-area-inset-bottom));
+      .sheet { grid-column:auto; grid-row:auto; position:fixed; inset:0; align-self:normal; max-height:none; border:0; border-radius:0; background:var(--bg); padding:0 18px calc(26px + env(safe-area-inset-bottom));
         transform:translateX(100%); visibility:hidden; z-index:20; box-shadow:-24px 0 48px rgba(0,0,0,.45);
         transition:transform .3s cubic-bezier(.2,.8,.2,1), visibility 0s linear .3s; }
       .sheet:empty { display:block; }
@@ -600,7 +618,7 @@ function renderPage(env) {
 // ---------------------------------------------------------------------------
 
 function clientMain() {
-  const state = { data: null, creds: null, sel: null, auth: false, pending: null, busy: false, toast: '', pushed: false, view: 'net' };
+  const state = { data: null, creds: null, sel: null, auth: false, pending: null, busy: false, toast: '', pushed: false, view: 'net', pick: {} };
   const $ = id => document.getElementById(id);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : null; };
@@ -686,7 +704,7 @@ function clientMain() {
       return {
         id, name: 'VM' + (i + 1), host: v.hostname || id, online: v._online !== false && !!v.system, meta: v._meta,
         uptime: vs.uptime, load: vs.load, ram: num(vs.ram_pct), ram_u: num(vs.ram_u), ram_t: num(vs.ram_t),
-        disk: num(vs.disk_pct), diskInfo: vs.disk_info, steal: num(vs.cpu_steal), stealTrend: v._trends?.steal || [],
+        disk: num(vs.disk_pct), diskInfo: vs.disk_info, steal: num(vs.cpu_steal), stealTrend: v._trends?.steal || [], stealAt: v._trends?.at || [],
         oom: vs.oom_kills, oomVictims: vs.oom_victims,
         cache: num(cache.hit_rate_pct), hits: cache.hits_formatted, misses: cache.misses_formatted || cache.misses,
         hitsN: num(cache.hits) || 0, missesN: num(cache.misses) || 0,
@@ -922,7 +940,8 @@ function clientMain() {
     const vms = [...m.vms.filter(v => !relay(v)), ...m.vms.filter(relay)].map((v, i) => {
       const h = hubNs.find(x => x.id === v.id), n = playing.filter(s => s.vm === v.name).length;
       return { ...h, vm: v.name, relay: relay(v), down: h.link === 'bad', off: h.link === 'off', valCls: '',
-        val: !v.online ? 'offline' : h.link === 'bad' ? 'tunnel down' : n ? n + ' watching' : relay(v) ? 'Jellyfin' : 'Seerr, VPN',
+        // these boxes fit 10 characters: "no tunnel" rather than the hub's "tunnel down"
+        val: !v.online ? 'offline' : h.link === 'bad' ? 'no tunnel' : n ? n + ' watching' : relay(v) ? 'Jellyfin' : 'Seerr, VPN',
         x: VM_GRID.x + (i % 2) * VM_GRID.dx, y: VM_GRID.y + Math.floor(i / 2) * VM_GRID.dy, w: VM_GRID.w, h: VM_GRID.h };
     });
     const nodes = [
@@ -1014,27 +1033,62 @@ function clientMain() {
     return `<svg class="hub" viewBox="0 0 400 432" aria-label="Services map">${out}${g.nodes.map(nodeSvg).join('')}</svg>`;
   }
 
-  function ipv6Chart(mon, h = 30) {
-    const hist = mon?.history || [];
-    if (!hist.length) return '<div class="note">No IPv6 checks recorded yet.</div>';
-    // fold into 96 columns; a column is red if any check in it failed
-    const per = Math.max(1, Math.ceil(hist.length / 96)), cols = [];
-    for (let i = 0; i < hist.length; i += per) cols.push(hist.slice(i, i + per).every(x => x.status === 1));
-    const w = 300, cw = w / cols.length;
-    const first = hist[0].time * 1000;
-    return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none" style="display:block">
-      ${cols.map((ok, i) => `<rect x="${(i * cw).toFixed(2)}" y="${ok ? h * .2 : 0}" width="${Math.max(cw - .6, .4).toFixed(2)}" height="${ok ? h * .6 : h}" fill="${ok ? '#33413a' : '#ff5a45'}"/>`).join('')}
-    </svg><div class="axis"><span>${esc(istTime.format(first))}</span><span>now</span></div>`;
+  // ---------- charts you can read ----------
+  // A chart with `scrub` set registers how many slots it has and what each one says; tapping,
+  // dragging or hovering picks the slot under the pointer (see the pointer handlers at the end).
+  // The pick is kept per chart, so the 30-second re-render does not wipe what you are reading.
+  let scrubbers = {};
+  const scrubPick = id => { const i = state.pick[id], s = scrubbers[id]; return s && i != null && i < s.n ? i : null; };
+  const readout = (id, hint) => { const i = scrubPick(id); return `<div class="readout ${i == null ? 'hint' : ''}" data-readout="${id}">${esc(i == null ? hint : scrubbers[id].text(i))}</div>`; };
+
+  // 24 h of IPv6 checks (one every 3 min) folded into at most 96 columns of a few checks each;
+  // a column is red if any check in it failed.
+  function v6Cols(mon) {
+    const hist = mon?.history || [], per = Math.max(1, Math.ceil(hist.length / 96)), cols = [];
+    for (let i = 0; i < hist.length; i += per) { const xs = hist.slice(i, i + per); cols.push({ ok: xs.every(x => x.status === 1), xs }); }
+    return cols;
+  }
+  function v6Text(c) {
+    const a = c.xs[0].time * 1000, b = c.xs[c.xs.length - 1].time * 1000, bad = c.xs.filter(x => x.status !== 1);
+    const when = c.xs.length > 1 ? ist.format(a) + ' – ' + istTime.format(b) : ist.format(a);
+    return when + ' · ' + (!bad.length ? 'up' : bad.length === c.xs.length ? 'down' : 'down at ' + bad.map(x => istTime.format(x.time * 1000)).join(', '));
+  }
+  function ipv6Chart(mon, h = 30, scrub) {
+    const cols = v6Cols(mon);
+    if (!cols.length) return '<div class="note">No IPv6 checks recorded yet.</div>';
+    if (scrub) scrubbers[scrub] = { n: cols.length, text: i => v6Text(cols[i]) };
+    const w = 300, cw = w / cols.length, pick = scrub ? scrubPick(scrub) : null;
+    return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none" style="display:block"${scrub ? ` class="scrub ${pick != null ? 'picked' : ''}" data-scrub="${scrub}" role="img" aria-label="IPv6 checks over the last 24 hours"` : ''}>
+      ${cols.map((c, i) => `<rect data-i="${i}"${i === pick ? ' class="on"' : ''} x="${(i * cw).toFixed(2)}" y="${c.ok ? h * .2 : 0}" width="${Math.max(cw - .6, .4).toFixed(2)}" height="${c.ok ? h * .6 : h}" fill="${c.ok ? '#33413a' : '#ff5a45'}"/>`).join('')}
+    </svg><div class="axis"><span>${esc(istTime.format(cols[0].xs[0].time * 1000))}</span><span>now</span></div>` +
+      (scrub ? readout(scrub, 'Tap or drag along the chart to see times') : '');
   }
 
-  const outages = mon => { let n = 0, prev = 1; for (const x of mon?.history || []) { if (x.status !== 1 && prev === 1) n++; prev = x.status === 1 ? 1 : 0; } return n; };
+  // Each outage: the first failed check until the next good one (checks are 3 min apart), newest first.
+  function v6Outages(mon) {
+    const out = []; let cur = null;
+    for (const x of mon?.history || []) {
+      if (x.status !== 1) { if (!cur) cur = { from: x.time, to: null }; }
+      else if (cur) { cur.to = x.time; out.push(cur); cur = null; }
+    }
+    if (cur) out.push(cur);
+    return out.reverse();
+  }
+  const outages = mon => v6Outages(mon).length;
 
-  const spark = (arr, warnAt) => {
+  // Recent readings (one per poll). `at` gives each reading's time; older snapshots kept fewer
+  // times than readings, so times line up from the newest end and missing ones fall back to "reading n".
+  const spark = (arr, warnAt, scrub, at, fmt) => {
     if (!arr || arr.length < 2) return '';
     const w = 100, h = 24, lo = Math.min(...arr), hi = Math.max(...arr), span = (hi - lo) || 1;
-    const pts = arr.map((v, i) => [(i * (w - 6) / (arr.length - 1) + 3).toFixed(1), (h - 4 - (v - lo) / span * (h - 8)).toFixed(1)]);
+    const pts = arr.map((v, i) => [+(i * (w - 6) / (arr.length - 1) + 3).toFixed(1), +(h - 4 - (v - lo) / span * (h - 8)).toFixed(1)]);
     const last = pts[pts.length - 1], hot = warnAt != null && arr[arr.length - 1] >= warnAt;
-    return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline points="${pts.map(p => p.join(',')).join(' ')}" fill="none" stroke="${hot ? COL.warn : '#7d888c'}" stroke-width="1.5" vector-effect="non-scaling-stroke"/><circle cx="${last[0]}" cy="${last[1]}" r="2.5" fill="#e9ecea"/></svg>`;
+    const ts = i => (at || [])[(at || []).length - (arr.length - i)];
+    if (scrub) scrubbers[scrub] = { n: arr.length, pts, text: i => (ts(i) ? istTime.format(ts(i) * 1000) : 'reading ' + (i + 1) + ' of ' + arr.length) + ' · ' + fmt(arr[i]) };
+    const pick = scrub ? scrubPick(scrub) : null, mk = pts[pick ?? arr.length - 1];
+    return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"${scrub ? ` class="scrub ${pick != null ? 'picked' : ''}" data-scrub="${scrub}"` : ''}><polyline points="${pts.map(p => p.join(',')).join(' ')}" fill="none" stroke="${hot ? COL.warn : '#7d888c'}" stroke-width="1.5" vector-effect="non-scaling-stroke"/><circle cx="${last[0]}" cy="${last[1]}" r="2.5" fill="#e9ecea"/>` +
+      (scrub ? `<line class="mk" x1="${mk[0]}" x2="${mk[0]}" y1="0" y2="${h}" stroke="#e9ecea" stroke-width="1" vector-effect="non-scaling-stroke" opacity=".5"/>` : '') + `</svg>` +
+      (scrub ? readout(scrub, 'tap for readings') : '');
   };
 
   // ---------- detail screen building blocks ----------
@@ -1111,8 +1165,8 @@ function clientMain() {
     return head('Home server · up ' + shortUptime(s.uptime), 'Raspberry Pi 5', pill[0], pill[1]) +
       alertsFor('pi5', m) +
       stats([
-        stat('CPU temp', s.temp, '°C', 'fan level ' + (s.fan ?? '—'), lvl(num(s.temp), 70, 75), spark(tr.temp, 70)),
-        stat('Memory', s.ram_pct, '%', fmtBytes(num(s.ram_u) * 1048576) + ' of ' + fmtBytes(num(s.ram_t) * 1048576), lvl(num(s.ram_pct), 75, 85), spark(tr.ram, 85)),
+        stat('CPU temp', s.temp, '°C', 'fan level ' + (s.fan ?? '—'), lvl(num(s.temp), 70, 75), spark(tr.temp, 70, 'temp', tr.at, v => v + ' °C')),
+        stat('Memory', s.ram_pct, '%', fmtBytes(num(s.ram_u) * 1048576) + ' of ' + fmtBytes(num(s.ram_t) * 1048576), lvl(num(s.ram_pct), 75, 85), spark(tr.ram, 85, 'ram', tr.at, v => v + '%')),
         stat('Load', load[0], '', '5 / 15 min: ' + load.slice(1).join(' / '), lvl(num(load[0]), 4, 6)),
         s.power_w != null ? stat('Power', s.power_w, 'W', 'board only, not the drives') : '',
       ]) +
@@ -1124,6 +1178,7 @@ function clientMain() {
         row('I/O wait', s.iowait + '%', lvl(num(s.iowait), 20, 50)),
         row('Zombie processes', s.zombies, num(s.zombies) > 5 ? 'bad' : ''),
         row('Swap used', s.swap + ' MiB'),
+        m.pi.st.fd ? row('Open file handles', m.pi.st.fd) : '',
       ]) +
       sec('Busiest processes') +
       list([['CPU', p.cpu_top], ['Memory', p.ram_top], ['Disk I/O', p.io_top]].map(([k, v]) => `<div class="row"><div class="k">${esc(k)}<small class="mono">${esc(String(v || 'none').trim().split(/\)\s+/).join(')  ·  '))}</small></div></div>`)) +
@@ -1152,7 +1207,7 @@ function clientMain() {
       stats([
         stat('Memory', v.ram, '%', v.ram_u != null ? fmtBytes(v.ram_u * 1048576) + ' of ' + fmtBytes(v.ram_t * 1048576) : '', lvl(v.ram, 75, 85)),
         stat('Disk', v.disk, '%', v.diskInfo ? String(v.diskInfo).split(' (')[0] : '', lvl(v.disk, 80, 90)),
-        stat('CPU steal', v.steal, '%', 'load ' + String(v.load || '').split(' ')[0], lvl(v.steal, 10, 25), spark(v.stealTrend)),
+        stat('CPU steal', v.steal, '%', 'load ' + String(v.load || '').split(' ')[0], lvl(v.steal, 10, 25), spark(v.stealTrend, null, 'steal-' + v.id, v.stealAt, x => x + '%')),
       ]) +
       list([
         t.hs != null ? row('Last WireGuard handshake', fmtAge(t.hs) + ' ago', t.hs > 300 ? 'bad' : t.hs > 180 ? 'warn' : 'good', 'renews about every 2 min while the tunnel is up') : '',
@@ -1160,6 +1215,7 @@ function clientMain() {
         v.cache != null && m.jfRelays.includes(v.name) ? (v.hitsN + v.missesN ? row('Jellyfin cache hit rate', v.cache + '%', '', (v.hits || 0) + ' hits · ' + (v.misses || 0) + ' misses today')
           : row('Jellyfin cache', 'no requests', 'dim', 'nothing streamed through this VM today')) : '',
         row('Out-of-memory kills', v.oom === 'none' ? 'none' : v.oomVictims, v.oom === 'none' ? 'good' : 'bad'),
+        v.load ? row('Load average', String(v.load).split(' ').join(' · '), '', '1, 5 and 15 min') : '',
         row('Uptime', shortUptime(v.uptime)),
         t.endpoint ? row('Public endpoint', t.endpoint, 'dim') : '',
       ]) +
@@ -1208,7 +1264,8 @@ function clientMain() {
         stat('DNS', n.dns4 && n.dns6 ? '✓' : '✗', '', 'v4 ' + (n.dns4 ? 'ok' : 'failing') + ' · v6 ' + (n.dns6 ? 'ok' : 'failing'), n.dns4 && n.dns6 ? 'good' : 'bad'),
       ]) +
       sec('IPv6 from Cloudflare, last 24 h', outages(mon) + ' outage' + (outages(mon) === 1 ? '' : 's')) +
-      `<div style="margin-top:8px">${ipv6Chart(mon, 34)}</div>` +
+      `<div style="margin-top:8px">${ipv6Chart(mon, 34, 'v6')}</div>` +
+      (v6Outages(mon).length ? list(v6Outages(mon).slice(0, 6).map(o => row(ist.format(o.from * 1000), o.to ? 'down ' + fmtAge(o.to - o.from) : 'still down', 'bad', o.to ? 'back at ' + istTime.format(o.to * 1000) : 'since the last check'))) : '') +
       sec('Traffic') +
       list(tr ? [row('Today', '↓ ' + tr.today.rx + '  ↑ ' + tr.today.tx), row('This month', '↓ ' + tr.month.rx + '  ↑ ' + tr.month.tx)] : [row('Today', n.trafficText || '—')]);
   }
@@ -1429,6 +1486,7 @@ function clientMain() {
     if (!d) return;
     clearTimeout(slideOut.t);
     const m = model(d);
+    scrubbers = {};
     const ns = nodes(m);
     const g = m.apps ? svcGraph(m, ns) : null;
     const view = g && state.view === 'svc' ? 'svc' : 'net';
@@ -1607,6 +1665,29 @@ function clientMain() {
     else if (t.hasAttribute('data-back')) back();
     else if (t.hasAttribute('data-mutes')) go('notifications');
     else if (t.hasAttribute('data-sync')) askRefresh();
+  });
+
+  // Charts: tap or drag along them (touch, pen, or a mouse button), or hover with a mouse, to read a
+  // slot. Updates only the chart and its readout, not the page. On touch the finger stays bound to
+  // the chart it started on (implicit pointer capture), and touch-action:pan-y keeps vertical swipes
+  // scrolling the page.
+  function scrubAt(el, x) {
+    const id = el.dataset.scrub, s = scrubbers[id];
+    if (!s) return;
+    const r = el.getBoundingClientRect(), i = Math.min(s.n - 1, Math.max(0, Math.floor((x - r.left) / r.width * s.n)));
+    if (state.pick[id] === i && el.classList.contains('picked')) return;
+    state.pick[id] = i;
+    el.classList.add('picked');
+    el.querySelectorAll('rect[data-i]').forEach(b => b.classList.toggle('on', +b.dataset.i === i));
+    const mk = el.querySelector('.mk');
+    if (mk && s.pts) { mk.setAttribute('x1', s.pts[i][0]); mk.setAttribute('x2', s.pts[i][0]); }
+    const ro = document.querySelector(`[data-readout="${id}"]`);
+    if (ro) { ro.textContent = s.text(i); ro.classList.remove('hint'); }
+  }
+  document.addEventListener('pointerdown', e => { const el = e.target.closest?.('[data-scrub]'); if (el) scrubAt(el, e.clientX); });
+  document.addEventListener('pointermove', e => {
+    const el = e.target.closest?.('[data-scrub]');
+    if (el && (e.pointerType === 'mouse' || e.buttons)) scrubAt(el, e.clientX);
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && (state.auth || (narrow() && state.sel) || state.sel === 'notifications')) back();
