@@ -2,9 +2,10 @@
 // HomeLab Health Dashboard - Cloudflare Worker
 // ============================================================================
 // Polls the Pi5 health API plus four Oracle VM health endpoints, stores the
-// merged snapshot in D1, and renders a two-tab dashboard (Pi5 / Oracle VMs).
+// merged snapshot in D1, and renders a hub map (Pi5 in the centre, a spoke per
+// VM, drive, VPN and the internet) with tap-to-open detail sheets.
 // Shares its D1 database with the uptime-monitor Worker, which owns the
-// 'ipv6_data' row rendered as the IPv6 sparkline.
+// 'ipv6_data' row rendered as the 24-hour IPv6 strip.
 //
 // Everything deployment-specific (URLs, credentials, webhook) comes from
 // Worker variables/secrets, so this exact file is both the git copy and the
@@ -137,9 +138,28 @@ function trendsFor(host, old, fresh) {
   return { steal: appendTrend(old.steal, fresh.system.cpu_steal) };
 }
 
+// Average bytes/s through each WireGuard tunnel since the previous poll, from the
+// cumulative rx/tx counters in health.sh's `network.tunnels`. A counter that went
+// backwards (wg restarted) or a missing previous sample gives no rate.
+function tunnelRates(old, fresh, now) {
+  const prev = old?.network?.tunnels, cur = fresh?.network?.tunnels, prevAt = old?._meta?.fetched_at;
+  if (!Array.isArray(prev) || !Array.isArray(cur) || !prevAt) return {};
+  const dt = (new Date(now) - new Date(prevAt)) / 1000;
+  if (!(dt > 0)) return {};
+  const out = {};
+  for (const t of cur) {
+    const p = prev.find(x => x.name === t.name);
+    if (!p) continue;
+    const rx = t.rx_bytes - p.rx_bytes, tx = t.tx_bytes - p.tx_bytes;
+    if (rx >= 0 && tx >= 0) out[t.name] = { rx_bps: Math.round(rx / dt), tx_bps: Math.round(tx / dt) };
+  }
+  return out;
+}
+
 // fetched_at = last successful fetch; attempted_at = last try (success or not).
 function mergeHost(host, old = {}, fresh, now) {
   if (fresh) {
+    if (host.id === 'pi5') fresh._tunnel_rates = tunnelRates(old, fresh, now);
     fresh._trends = trendsFor(host, old._trends || {}, fresh);
     fresh._meta = { fetched_at: now, attempted_at: now };
     fresh._online = true;
@@ -242,12 +262,14 @@ export default {
     if (url.pathname === '/api/mute' && request.method === 'POST') {
       if (!isAuthorized(request, env)) return new Response('Unauthorized', { status: 401 });
 
-      let category;
-      try { ({ category } = await request.json()); } catch (err) { /* handled below */ }
+      let category, muted;
+      try { ({ category, muted } = await request.json()); } catch (err) { /* handled below */ }
       if (!MUTE_CATEGORIES.includes(category)) return json({ error: 'unknown category' }, 400);
+      if (muted !== undefined && typeof muted !== 'boolean') return json({ error: 'muted must be true or false' }, 400);
 
       const { mute_prefs: mutes = {} } = await readStore(env, ['mute_prefs']);
-      mutes[category] = !mutes[category];
+      // An explicit value is idempotent (safe to retry); without one it toggles, as before.
+      mutes[category] = muted ?? !mutes[category];
       await writeStore(env, { mute_prefs: mutes });
       return json({ success: true, mutes });
     }
@@ -353,128 +375,161 @@ export default {
 // ---------------------------------------------------------------------------
 
 function renderPage(env) {
-  const title = escapeHtml(env.DASHBOARD_TITLE || 'HomeLab Dashboard');
+  const title = escapeHtml(env.DASHBOARD_TITLE || 'HomeLab');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <title>${title}</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1214">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=Red+Hat+Mono:wght@400;500&display=swap" rel="stylesheet">
   <style>
     :root {
-      --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #f8fafc;
-      --text-muted: #94a3b8; --accent: #38bdf8; --success: #10b981;
-      --warning: #f59e0b; --danger: #ef4444; --info: #06b6d4; --tab-bg: #0f172a; --tab-active: #1e293b;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --bg:#0f1214; --surface:#171c1f; --raised:#1f2629; --line:#283034; --edge:#3a4248; --link:#56626a;
+      --fg:#e9ecea; --sub:#939c9f; --faint:#6b7579; --track:#2a3135; --fill:#b9c2c0;
+      --good:#6fbf8e; --warn:#e8a33d; --bad:#ff5a45;
+      --mono:'Red Hat Mono', ui-monospace, Menlo, monospace;
     }
-    body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 20px; line-height: 1.5; overflow-x: hidden; }
-    .container { max-width: 1200px; margin: 0 auto; }
-    .header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1px solid var(--border); padding-bottom: 15px; margin-bottom: 20px; }
-    .header h2 { margin: 0; font-size: 1.5rem; letter-spacing: 1px; color: var(--text); display: flex; align-items: center; gap: 10px; }
-    .status-dot { width: 10px; height: 10px; background: var(--success); border-radius: 50%; box-shadow: 0 0 8px var(--success); }
-    .status-dot.err { background: var(--danger); box-shadow: 0 0 8px var(--danger); }
-    .btn-group { display: flex; gap: 10px; }
-    button { padding: 6px 12px; background: transparent; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; cursor: pointer; font-family: var(--mono); font-size: 0.8em; transition: all 0.2s; white-space: nowrap; }
-    button:hover { background: var(--accent); color: var(--bg); }
+    * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+    html { background:var(--bg); }
+    body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.45 'Public Sans', system-ui, sans-serif; -webkit-font-smoothing:antialiased; }
+    button { font:inherit; color:inherit; }
+    .mono { font-family:var(--mono); font-variant-numeric:tabular-nums; }
 
-    .mute-btn { padding: 0; margin-left: 8px; font-size: 1.3em; border: none; background: transparent; color: var(--text-muted); transition: transform 0.2s; }
-    .mute-btn:hover { background: transparent; transform: scale(1.1); }
+    .app { max-width:1180px; margin:0 auto; padding:16px 16px 40px; display:grid; grid-template-columns:minmax(0,1fr) 400px; gap:28px; }
+    header { grid-column:1 / -1; display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+    h1 { margin:0; font-size:23px; font-weight:700; letter-spacing:-.3px; line-height:1.2; }
+    h1 em { font-style:normal; color:var(--bad); }
+    h1 .ok { color:var(--good); }
+    .updated { color:var(--sub); font-size:13px; margin-top:3px; }
+    .updated.stale { color:var(--warn); }
+    .hbtns { display:flex; gap:8px; flex:none; }
+    .ibtn { position:relative; width:40px; height:40px; border-radius:10px; border:1px solid var(--line); background:var(--surface); display:grid; place-items:center; cursor:pointer; color:var(--fg); }
+    .ibtn:hover { border-color:var(--edge); }
+    .ibtn svg { width:19px; height:19px; }
+    .ibtn .badge { position:absolute; top:-5px; right:-5px; min-width:18px; height:18px; padding:0 5px; border-radius:9px; background:var(--warn); color:#1b1306; font:700 11px/18px 'Public Sans'; }
+    .ibtn.busy svg { animation:spin 1s linear infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
 
-    .tabs { display: flex; gap: 5px; margin-bottom: 20px; border-bottom: 2px solid var(--border); }
-    .tab { padding: 10px 20px; background: var(--tab-bg); color: var(--text-muted); cursor: pointer; font-weight: bold; font-family: var(--mono); font-size: 1em; border-radius: 6px 6px 0 0; border: 1px solid transparent; border-bottom: none; }
-    .tab.active { background: var(--tab-active); color: var(--accent); border-color: var(--border); }
-    .pane { display: none; }
-    .pane.active { display: block; }
-    .pane-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }
-    .timestamp { font-family: var(--mono); color: var(--text-muted); font-size: 0.85em; }
+    .chips { display:flex; gap:6px; flex-wrap:wrap; margin:4px 0 2px; }
+    .chip { font-size:13px; padding:6px 11px; border-radius:20px; border:1px solid var(--bad); background:none; display:flex; gap:7px; align-items:center; cursor:pointer; text-align:left; }
+    .chip b { color:var(--bad); font:500 12px var(--mono); }
+    .chip.muted { border-color:var(--line); color:var(--sub); }
+    .chip.muted b { color:var(--sub); }
+    .chip.clear { border-color:#2d4a39; color:var(--good); cursor:default; }
 
-    .grid { display: grid; grid-template-columns: 1fr; gap: 20px; }
+    svg.hub { width:100%; max-width:640px; margin:0 auto; height:auto; display:block; }
+    svg.hub text { fill:var(--fg); font-family:'Public Sans', sans-serif; }
+    svg.hub .m { font-family:var(--mono); }
+    svg.hub .node { cursor:pointer; outline:none; }
+    svg.hub .node:focus-visible .frame { stroke:var(--fg); stroke-dasharray:3 3; }
+    svg.hub .node.sel .frame { stroke:var(--fg); stroke-width:2; }
+    @media (prefers-reduced-motion: reduce) { .pkt { display:none; } }
+    .hint { text-align:center; color:var(--sub); font-size:12.5px; margin-top:2px; }
+    .legend { display:flex; gap:16px; justify-content:center; flex-wrap:wrap; font-size:12px; color:var(--sub); margin-top:8px; }
+    .legend span { display:flex; align-items:center; gap:6px; }
+    .strip { margin-top:22px; cursor:pointer; }
+    .strip .t { display:flex; justify-content:space-between; gap:10px; font-size:13px; margin-bottom:6px; }
+    .strip .t b { font-weight:600; }
+    .strip .t span { color:var(--sub); text-align:right; }
+    .axis { display:flex; justify-content:space-between; font:11px var(--mono); color:var(--faint); margin-top:4px; }
 
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 20px; box-shadow: 0 4px 6px rgba(0,0,0,0.2); transition: border-color 0.3s; min-width: 0; }
-    .card.err { border-color: var(--danger); }
-    .card h3 { margin: 0 0 15px 0; font-size: 0.9rem; text-transform: uppercase; letter-spacing: 1.5px; color: var(--text-muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid var(--border); padding-bottom: 8px; align-items: flex-end; min-height: 28px; }
-    .card h3.sub { margin-top: 20px; border-top: 1px solid var(--border); padding-top: 15px; align-items: center; min-height: auto; }
+    /* ---- detail sheet: side column on wide screens, bottom sheet on phones ---- */
+    .sheet { background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:20px; align-self:start; position:sticky; top:16px; max-height:calc(100vh - 32px); overflow:auto; }
+    .sheet:empty { display:none; }
+    .grab { display:none; }
+    .sh-head { display:flex; align-items:flex-start; gap:12px; margin-bottom:16px; }
+    .sh-head .ttl { flex:1; min-width:0; }
+    .eyebrow { font-size:12px; color:var(--sub); text-transform:uppercase; letter-spacing:.7px; }
+    .sh-head h2 { margin:2px 0 0; font-size:22px; letter-spacing:-.3px; line-height:1.2; }
+    .pill { font-size:12px; font-weight:600; padding:4px 10px; border-radius:20px; white-space:nowrap; margin-top:2px; }
+    .pill.ok { background:rgba(111,191,142,.13); color:var(--good); }
+    .pill.warn { background:rgba(232,163,61,.14); color:var(--warn); }
+    .pill.bad { background:rgba(255,90,69,.14); color:var(--bad); }
+    .pill.off { background:var(--raised); color:var(--sub); }
+    .x { width:32px; height:32px; border-radius:50%; border:0; background:var(--raised); cursor:pointer; display:grid; place-items:center; flex:none; color:var(--sub); }
+    .x svg { width:14px; height:14px; }
 
-    .header-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+    .alert { background:rgba(255,90,69,.08); border:1px solid rgba(255,90,69,.25); border-radius:12px; padding:12px 14px; margin-bottom:10px; }
+    .alert.muted { background:var(--raised); border-color:var(--line); }
+    .alert p { margin:0 0 6px; font-weight:500; }
+    .alert .mute-row { margin-top:10px; padding-top:10px; border-top:1px solid rgba(255,255,255,.07); }
+    .alert.muted p { color:var(--sub); }
 
-    .data-row { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; font-size: 0.95em; align-items: center; }
-    .val { font-family: var(--mono); color: var(--accent); font-weight: bold; text-align: right; overflow-wrap: anywhere; }
-    .val.ok { color: var(--success); }
-    .val.warn { color: var(--warning); }
-    .val.err { color: var(--danger); }
-    .val.info { color: var(--info); }
-    .speed-tag { font-size: 0.85em; color: var(--text-muted); font-weight: normal; font-family: var(--mono); }
-    .bar-bg { background: var(--bg); height: 6px; border-radius: 3px; overflow: hidden; margin: 4px 0 12px 0; }
-    .bar-fill { height: 100%; background: var(--accent); transition: width 0.5s ease-out; }
-    .bar-fill.high { background: var(--danger); }
-    .subtext { font-family: var(--mono); color: var(--text-muted); font-size: 0.8em; white-space: pre-wrap; word-break: break-all; background: var(--bg); padding: 8px; border-radius: 4px; margin-top: 10px; border: 1px solid var(--border); }
-    .badge { padding: 4px 8px; border-radius: 4px; font-size: 0.85em; font-family: var(--mono); font-weight: bold; margin-bottom: 2px; display: inline-block; }
-    .badge.success { background: rgba(16, 185, 129, 0.2); color: var(--success); border: 1px solid var(--success); }
-    .badge.danger { background: rgba(239, 68, 68, 0.2); color: var(--danger); border: 1px solid var(--danger); }
-    .badge.tunnel { cursor: pointer; margin-left: 4px; }
-    .alert-summary { margin-bottom: 15px; padding: 10px; background: rgba(0,0,0,0.2); border-radius: 4px; border-left: 3px solid var(--danger); }
-    .alert-summary.ok { border-left-color: var(--success); }
-    .alert-item { color: var(--danger); font-size: 0.85em; font-family: var(--mono); font-weight: bold; margin-bottom: 4px; }
-    .alert-item.ok { color: var(--success); }
-    .alert-item.muted { color: var(--text-muted); font-weight: normal; }
-    .alert-item:last-child { margin-bottom: 0; }
+    .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(105px, 1fr)); gap:8px; margin-bottom:14px; }
+    .tile { background:var(--raised); border-radius:12px; padding:12px; min-width:0; }
+    .tile .l { font-size:12px; color:var(--sub); }
+    .tile .v { font:500 24px/1.15 var(--mono); margin-top:4px; letter-spacing:-.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .tile .v small { font-size:13px; color:var(--sub); margin-left:2px; letter-spacing:0; }
+    .tile .s { font-size:12px; color:var(--sub); margin-top:4px; }
+    .tile svg { display:block; margin-top:6px; width:100%; height:26px; }
+    .tile.bad .v { color:var(--bad); } .tile.warn .v { color:var(--warn); } .tile.good .v { color:var(--good); }
 
-    .sparkline { display: flex; height: 16px; gap: 1px; align-items: flex-end; background: rgba(0,0,0,0.2); padding: 2px; width: max-content; }
-    .spark-bar { flex: 0 0 2px; cursor: pointer; transition: opacity 0.2s; }
-    .spark-bar.up { background: var(--success); height: 100%; }
-    .spark-bar.down { background: var(--danger); height: 40%; }
-    .spark-bar:hover { opacity: 0.7; }
-    .spark-time-display { font-size: 0.75em; color: var(--info); text-align: right; min-height: 14px; margin-top: 4px; font-family: var(--mono); }
+    .sec { font-size:12px; color:var(--sub); text-transform:uppercase; letter-spacing:.7px; margin:18px 0 8px; display:flex; justify-content:space-between; }
+    .group { background:var(--raised); border-radius:12px; overflow:hidden; }
+    .row { display:flex; align-items:center; gap:10px; padding:11px 14px; min-height:44px; font-size:14px; }
+    .row + .row { border-top:1px solid var(--line); }
+    .row .k { flex:1; min-width:0; }
+    .row .k small { display:block; color:var(--sub); font-size:12px; margin-top:1px; overflow-wrap:anywhere; }
+    .row .v { font:13px var(--mono); color:var(--fg); text-align:right; }
+    .row .v.bad { color:var(--bad); } .row .v.warn { color:var(--warn); } .row .v.good { color:var(--good); } .row .v.dim { color:var(--sub); }
+    .dot { width:8px; height:8px; border-radius:50%; flex:none; background:var(--good); }
+    .dot.warn { background:var(--warn); } .dot.bad { background:var(--bad); } .dot.off { background:var(--faint); }
 
-    .services-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); column-gap: 30px; }
+    .cap { margin-bottom:14px; }
+    .cap .big { display:flex; align-items:baseline; justify-content:space-between; }
+    .cap .big b { font:500 40px/1 var(--mono); letter-spacing:-1px; }
+    .cap .big span { color:var(--sub); font-size:13px; }
+    .bar { height:8px; background:var(--track); border-radius:4px; position:relative; margin-top:10px; }
+    .bar i { position:absolute; inset:0 auto 0 0; border-radius:4px; background:var(--fill); }
+    .bar i.warn { background:var(--warn); } .bar i.bad { background:var(--bad); }
+    .bar b { position:absolute; top:-4px; bottom:-4px; width:2px; background:var(--sub); border-radius:1px; }
+    .bar-l { display:flex; justify-content:space-between; font-size:12px; color:var(--sub); margin-top:6px; }
 
-    @media (min-width: 900px) {
-      .grid { grid-template-columns: repeat(2, 1fr); }
-      .card-wide { grid-column: 1 / -1; }
-    }
+    .link-hero { background:var(--raised); border-radius:12px; padding:10px 8px 6px; margin-bottom:14px; }
+    .link-hero svg { width:100%; height:auto; display:block; }
+    .link-hero svg text { font-family:'Public Sans', sans-serif; fill:var(--fg); }
 
-    @media (max-width: 600px) {
-      body { padding: 16px; }
-      .header { flex-direction: column; align-items: flex-start; gap: 15px; }
-      .btn-group { width: 100%; justify-content: space-between; }
-      .tabs { flex-wrap: wrap; }
-      .tab { flex-grow: 1; text-align: center; }
+    /* switch */
+    .sw { position:relative; width:44px; height:26px; flex:none; border:0; padding:0; border-radius:13px; background:var(--track); cursor:pointer; transition:background .15s; }
+    .sw::after { content:''; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#cfd6d4; transition:transform .15s; }
+    .sw[aria-checked="true"] { background:var(--warn); }
+    .sw[aria-checked="true"]::after { transform:translateX(18px); background:#1b1306; }
+    .sw:disabled { opacity:.5; }
+    .mute-row { display:flex; align-items:center; gap:12px; font-size:14px; }
+    .mute-row .k { flex:1; }
+    .note { font-size:12.5px; color:var(--sub); margin:12px 2px 0; }
+
+    form.auth { display:grid; gap:10px; }
+    form.auth label { font-size:13px; color:var(--sub); display:grid; gap:5px; }
+    form.auth input { font:16px 'Public Sans'; background:var(--raised); color:var(--fg); border:1px solid var(--line); border-radius:10px; padding:11px 12px; }
+    form.auth input:focus { outline:none; border-color:var(--edge); }
+    .primary { font:600 15px 'Public Sans'; background:var(--fg); color:var(--bg); border:0; border-radius:10px; padding:12px; cursor:pointer; }
+    .err { color:var(--bad); font-size:13px; min-height:18px; }
+
+    .toast { position:fixed; left:50%; bottom:calc(20px + env(safe-area-inset-bottom)); transform:translateX(-50%); background:var(--raised); border:1px solid var(--edge); padding:10px 16px; border-radius:10px; font-size:14px; z-index:30; }
+    .scrim { display:none; }
+    .loading { color:var(--sub); text-align:center; padding:60px 0; }
+
+    @media (max-width: 860px) {
+      .app { grid-template-columns:1fr; padding:14px 12px 28px; gap:10px; }
+      h1 { font-size:20px; }
+      .sheet { position:fixed; left:0; right:0; bottom:0; top:auto; max-height:85vh; border-radius:20px 20px 0 0; border-bottom:0;
+        padding:8px 18px calc(22px + env(safe-area-inset-bottom)); transform:translateY(105%); transition:transform .28s cubic-bezier(.2,.8,.2,1);
+        z-index:20; box-shadow:0 -12px 40px rgba(0,0,0,.55); }
+      .sheet:empty { display:block; }
+      .sheet.open { transform:none; }
+      .grab { display:block; width:40px; height:5px; border-radius:3px; background:var(--edge); margin:4px auto 14px; }
+      .scrim { display:block; position:fixed; inset:0; background:rgba(0,0,0,.5); opacity:0; pointer-events:none; transition:opacity .2s; z-index:19; }
+      .scrim.open { opacity:1; pointer-events:auto; }
     }
   </style>
 </head>
 <body>
-  <div class="container">
-    <div class="header">
-      <h2><div class="status-dot" id="status-dot"></div> ${title}</h2>
-      <div class="btn-group">
-        <button data-act="sync" data-arg="all">[ GLOBAL_SYNC ]</button>
-      </div>
-    </div>
-
-    <div id="global-alerts" style="margin-bottom: 20px;"></div>
-
-    <div class="tabs">
-      <button class="tab active" data-act="tab" data-arg="pi5">PI5 SERVER</button>
-      <button class="tab" data-act="tab" data-arg="vms">ORACLE VMs</button>
-    </div>
-
-    <div id="pane-pi5" class="pane active">
-      <div class="pane-head">
-        <div class="timestamp" id="ts-pi5">SYS_STATUS: INITIALIZING...</div>
-        <button data-act="sync" data-arg="pi5">[ SYNC_PI5 ]</button>
-      </div>
-      <div id="dash-pi5" class="grid" style="display:none;"></div>
-    </div>
-
-    <div id="pane-vms" class="pane">
-      <div class="pane-head">
-        <div class="timestamp" id="ts-vms">SYS_STATUS: INITIALIZING...</div>
-        <button data-act="sync" data-arg="vms">[ SYNC_VMS ]</button>
-      </div>
-      <div id="dash-vms" class="grid" style="display:none;"></div>
-    </div>
-  </div>
-
+  <div class="app" id="app"><div class="loading">Loading…</div></div>
   <script>(${clientMain})();</script>
 </body>
 </html>`;
@@ -486,341 +541,539 @@ function renderPage(env) {
 // ---------------------------------------------------------------------------
 
 function clientMain() {
-  const state = { mutes: {}, creds: null, data: null };
+  const state = { data: null, creds: null, sel: null, sheet: null, pending: null, busy: false, toast: '' };
   const $ = id => document.getElementById(id);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
+  const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : null; };
+  const narrow = () => window.innerWidth <= 860;
+  const COL = { good: '#6fbf8e', warn: '#e8a33d', bad: '#ff5a45', link: '#56626a', edge: '#3a4248', sub: '#939c9f', off: '#4a5357' };
 
-  const ist = new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-    day: '2-digit', month: '2-digit', year: 'numeric',
-    hour12: true
-  });
-  const fmtTime = iso => {
-    const d = iso ? new Date(iso) : null;
-    return d && !isNaN(d) ? ist.format(d) : 'never';
+  const CATS = [
+    ['global', 'Machine unreachable', 'A host stopped answering the dashboard'],
+    ['compute', 'Compute', 'Temperature, memory, load, throttling, out-of-memory kills, CPU steal'],
+    ['storage', 'Storage', 'Disk space, USB links, SMART, read-only filesystem'],
+    ['network', 'Network', 'Tunnels, DNS, IPv4/IPv6, PiVPN, Tailscale. Also silences the IPv6 monitor'],
+    ['services', 'Services', 'systemd services and Docker containers'],
+  ];
+  const catName = c => (CATS.find(x => x[0] === c) || [c, c])[1];
+
+  // ---------- formatting ----------
+  const ist = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
+  const istTime = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true });
+  const fmtAge = s => {
+    if (s == null || !Number.isFinite(s)) return 'never';
+    if (s < 60) return Math.max(0, Math.round(s)) + ' s';
+    if (s < 3600) return Math.round(s / 60) + ' min';
+    if (s < 86400) return Math.floor(s / 3600) + ' h ' + Math.round((s % 3600) / 60) + ' min';
+    return Math.floor(s / 86400) + ' d';
   };
-
-  const row = (label, val, cls) => '<div class="data-row"><span>' + label + '</span> <span class="val ' + (cls || '') + '">' + val + '</span></div>';
-  const bar = (pct, high) => '<div class="bar-bg"><div class="bar-fill ' + (high ? 'high' : '') + '" style="width: ' + Math.min(Math.max(pct, 0), 100) + '%"></div></div>';
-  const card = (cls, err, inner) => '<div class="card ' + cls + (err ? ' err' : '') + '">' + inner + '</div>';
-
-  const muteBtn = cat => {
-    const muted = !!state.mutes[cat];
-    return '<button class="mute-btn" data-act="mute" data-arg="' + cat + '" title="' + (muted ? 'Unmute' : 'Mute') + ' ' + cat + ' alerts">' + (muted ? '🔕' : '🔔') + '</button>';
+  const ago = iso => { const t = iso ? new Date(iso).getTime() : NaN; return Number.isFinite(t) ? fmtAge((Date.now() - t) / 1000) + ' ago' : 'never'; };
+  const fmtBytes = b => {
+    if (b == null) return '—';
+    const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0;
+    while (b >= 1000 && i < u.length - 1) { b /= 1000; i++; }
+    return (b >= 100 || i === 0 ? Math.round(b) : b.toFixed(1)) + ' ' + u[i];
   };
+  const fmtRate = bps => bps == null ? '—' : fmtBytes(bps) + '/s';
+  const shortUptime = s => String(s || '').replace(/ weeks?/, 'w').replace(/ days?/, 'd').replace(/ hours?/, 'h').replace(/ minutes?/, 'm').split(', ').slice(0, 2).join(' ');
+  const lvl = (v, w, b) => v == null ? '' : v >= b ? 'bad' : v >= w ? 'warn' : '';
 
-  const fmtIO = str => {
-    if (!str || str === 'none') return '0.00R | 0.00W';
-    return str.replace(' (MB/s)', '').replace(' R | ', 'R | ').replace(' W', 'W');
-  };
+  // ---------- normalise the snapshot (new structured fields, falling back to the old strings) ----------
+  function model(d) {
+    const pi = d.pi5 || {};
+    const sys = pi.system || {}, st = pi.storage || {}, net = pi.network || {}, io = pi.io_speeds || {};
+    const piOnline = pi._online !== false && !!pi.system;
+    const vmIds = d._vms || Object.keys(d).filter(k => /^vm\d+$/.test(k)).sort();
 
-  const renderTrend = (arr, val, suffix) => {
-    const shown = esc(val) + (suffix || '');
-    if (!arr || !arr.length) return shown;
-    const recent = arr.slice(-3);
-    const avg = recent.reduce((a, b) => a + b, 0) / recent.length;
-    const color = num(val) > avg ? 'var(--warning)' : 'var(--info)';
-    return '<span style="color:' + color + '; font-size:0.85em; margin-right:5px;">' + esc(arr.join('|')) + '</span>' + shown;
-  };
+    const disks = Array.isArray(st.disks) && st.disks.length ? st.disks.map(x => ({ ...x }))
+      : [['boot', 'Boot SSD', st.boot_pct, io.boot, st.usb_boot], ['wd', 'WD HDD', st.wd_pct, io.wd, st.usb_wd], ['toshiba', 'Toshiba HDD', st.toshiba_pct, io.toshiba, st.usb_tosh]]
+        .map(([id, label, pct, ios, usb]) => {
+          const m = String(ios || '').match(/([\d.]+)\s*R\s*\|\s*([\d.]+)\s*W/);
+          return { id, label, pct: num(pct), read_mbs: m ? +m[1] : null, write_mbs: m ? +m[2] : null, usb_mbps: num(usb), usb_driver: (String(usb || '').match(/\[(.+)\]/) || [])[1] || null, online: usb !== 'OFFLINE', smart: 'ok' };
+        });
 
-  const tunnelUp = s => typeof s === 'string' && s.includes('[REACHABLE]');
+    const tunnels = vmIds.map((id, i) => {
+      const name = 'VM' + (i + 1);
+      const t = (net.tunnels || []).find(x => x.name === name);
+      const s = net['oci_vm' + (i + 1)] || '';
+      const rate = (pi._tunnel_rates || {})[name] || null;
+      return t ? { name, ip: t.ip, up: t.ping === 'REACHABLE', ms: t.latency_ms, hs: t.handshake_age_s, rx: t.rx_bytes, tx: t.tx_bytes, rate, endpoint: t.endpoint }
+        : { name, up: s.includes('[REACHABLE]'), ms: null, hs: null, hsText: s.split('HS: ')[1] || null, rate };
+    });
 
-  const renderTunnel = (dataStr, name) => {
-    const up = tunnelUp(dataStr);
-    const hs = dataStr && dataStr.includes('HS: ') ? dataStr.split('HS: ')[1] : 'Offline';
-    return '<span class="badge tunnel ' + (up ? 'success' : 'danger') + '" data-act="hs" data-name="' + esc(name) + '" data-hs="' + esc(hs) + '" title="Tap for handshake">' + esc(name) + ' ' + (up ? '✓' : '✗') + '</span>';
-  };
+    let vpn = Array.isArray(net.pivpn_clients) ? net.pivpn_clients : null;
+    if (!vpn) vpn = String(net.pivpn || '').split(' | ').filter(Boolean).map(x => {
+      const m = x.match(/^(\S+) \[RX:(\S+) TX:(\S+)\]/); return m ? { name: m[1], rx: m[2], tx: m[3], online: null } : null;
+    }).filter(Boolean);
 
-  // Shared by Pi5 and VM cards.
-  const renderServices = services => {
-    let html = '', log = '', hasErr = false;
-    for (const [name, info] of Object.entries(services || {})) {
-      const health = info.health || '';
-      const status = info.status || 'unknown';
-      let cls = 'ok';
-      if (health === 'DOWN' || health === 'ERRORS_FOUND') cls = 'err';
-      else if (status === 'inactive' || status === 'not running') cls = 'warn';
-      else if (health === 'INFO' || health === 'DISABLED') cls = 'info';
-      if (cls === 'err') hasErr = true;
+    const vms = vmIds.map((id, i) => {
+      const v = d[id] || {}, vs = v.system || {}, vn = v.network || {}, cache = v.cache_stats || {};
+      return {
+        id, name: 'VM' + (i + 1), host: v.hostname || id, online: v._online !== false && !!v.system, meta: v._meta,
+        uptime: vs.uptime, load: vs.load, ram: num(vs.ram_pct), ram_u: num(vs.ram_u), ram_t: num(vs.ram_t),
+        disk: num(vs.disk_pct), diskInfo: vs.disk_info, steal: num(vs.cpu_steal), stealTrend: v._trends?.steal || [],
+        oom: vs.oom_kills, oomVictims: vs.oom_victims,
+        cache: num(cache.hit_rate_pct), hits: cache.hits_formatted, misses: cache.misses_formatted || cache.misses,
+        tunnelOk: vn.pi_tunnel === 'REACHABLE', tunnelIp: vn.pi_tunnel_ip, piMs: vn.pi_latency_ms,
+        services: services(v.services),
+      };
+    });
 
-      const shown = health === 'DISABLED' ? 'DISABLED' : status.toUpperCase();
-      const grab = info.grabbed === 'yes' ? ' <span class="badge success">GRABBED</span>' : '';
-      html += row(esc(name) + grab, esc(shown), cls);
-      if (info.last_error) log += '\n' + esc(name) + ': ' + esc(info.last_error);
-    }
-    return { html, log, hasErr };
-  };
-
-  const logBox = log => log ? '<div class="subtext" style="color:var(--info);">&gt;&gt; SERVICE LOG (LAST HOUR)' + log + '</div>' : '';
-
-  function renderGlobalHUD(data) {
-    const alerts = data._alerts || [];
-    const active = alerts.filter(a => !a.muted);
-    const items = alerts.length
-      ? alerts.map(a => '<div class="alert-item' + (a.muted ? ' muted' : '') + '">' + (a.muted ? '🔕 ' : '&gt;&gt; ') + esc(a.host) + ': ' + esc(a.text) + '</div>').join('')
-      : '<div class="alert-item ok">&gt;&gt; Cluster Connectivity Nominal</div>';
-
-    $('status-dot').classList.toggle('err', active.length > 0);
-    $('global-alerts').innerHTML = card('', active.length > 0,
-      '<h3><span>Global Alerts</span> <div class="header-actions"><span class="badge ' + (active.length ? 'danger' : 'success') + '">' + active.length + ' ACTIVE' +
-      (alerts.length > active.length ? ' / ' + (alerts.length - active.length) + ' MUTED' : '') + '</span>' + muteBtn('global') + '</div></h3>' +
-      '<div class="alert-summary' + (alerts.length ? '' : ' ok') + '">' + items + '</div>');
+    const mon = pi.ipv6_monitor || null;
+    return {
+      pi: { online: piOnline, meta: pi._meta, sys, procs: pi.processes || {}, trends: pi._trends || {}, docker: pi.docker || {}, services: services(pi.services), st },
+      disks, tunnels, vms, vpn,
+      ts: { state: net.tailscale_state || (net.tailscale ? '' : 'OFFLINE'), self: net.tailscale, peers: net.tailscale_peers },
+      net: {
+        dns4: net.dns4 === '✓', dns6: net.dns6 === '✓', ip4: net.ipv4 === '✓', ip6: net.ipv6 === '✓', ms: net.internet_latency_ms,
+        traffic: net.traffic_detail || null, trafficText: net.traffic, mon,
+      },
+      alerts: d._alerts || [], mutes: d._mutes || {},
+    };
   }
 
-  const uplinkLine = (host, label) => {
-    if (!host || !host._meta) return '<span style="color:var(--danger)">' + label + ': NO DATA</span>';
-    return host._online
-      ? '<span style="color:var(--success)">' + label + ': LIVE</span>'
-      : '<span style="color:var(--danger)">' + label + ': OFFLINE (last ok ' + esc(fmtTime(host._meta.fetched_at)) + ')</span>';
-  };
-
-  function renderPi5(pi5) {
-    const dash = $('dash-pi5');
-    dash.style.display = 'grid';
-    if (!pi5 || !pi5.system) {
-      $('ts-pi5').innerHTML = uplinkLine(pi5, 'PI5');
-      dash.innerHTML = card('', true, '<h3>DATA UNAVAILABLE</h3>');
-      return;
-    }
-
-    const sys = pi5.system, st = pi5.storage || {}, net = pi5.network || {}, proc = pi5.processes || {}, io = pi5.io_speeds || {};
-    $('ts-pi5').innerHTML = 'UPLINK: ' + uplinkLine(pi5, 'PI5') + ' | DATA: <span style="color: var(--text);">' + esc(fmtTime(pi5._meta.fetched_at)) + '</span>';
-
-    const alerts = pi5.summary?.active_alerts || [];
-    const hasAlert = k => alerts.some(a => String(a).includes(k));
-
-    // Compute
-    const ramPct = num(sys.ram_pct);
-    const isTempErr = hasAlert('Temp') || num(sys.temp) >= 75;
-    const isIoErr = hasAlert('I/O Wait');
-    const isOomErr = (sys.oom && sys.oom !== 'none') || num(sys.zombies) > 5;
-    const thr = parseInt(sys.throttle, 16);
-    const isThrottleNow = Number.isNaN(thr) ? true : (thr & 0xF) !== 0;
-    const isThrottlePast = !Number.isNaN(thr) && (thr & 0xF0000) !== 0;
-    const isRamErr = hasAlert('Memory') || ramPct >= 85;
-    const isCrashErr = !!sys.crash_msg && sys.crash_msg !== 'none';
-    const computeErr = isTempErr || isIoErr || isOomErr || isThrottleNow || isRamErr || isCrashErr;
-
-    // Storage
-    const pctCell = v => v === 'ERR' ? 'ERR' : esc(v) + '%';
-    const pctCls = v => v === 'ERR' || num(v) >= 90 ? 'err' : '';
-    const usbErr = v => !v || v === 'OFFLINE' || v === 'Missing';
-    const bootPct = num(st.boot_pct);
-    const isFsErr = /read-only/i.test(st.filesys || '');
-    const isInodeErr = num(st.inodes) >= 90;
-    const storageErr = [st.boot_pct, st.wd_pct, st.toshiba_pct].some(v => pctCls(v) === 'err') ||
-      [st.usb_boot, st.usb_wd, st.usb_tosh].some(usbErr) || isFsErr || isInodeErr;
-
-    // Network
-    const ipv6Mon = pi5.ipv6_monitor;
-    const isIpv6MonErr = !!(ipv6Mon && (ipv6Mon.stale || (ipv6Mon.history && ipv6Mon.history.length && ipv6Mon.state !== 'up')));
-    const vmTunnels = ['oci_vm1', 'oci_vm2', 'oci_vm3', 'oci_vm4'];
-    const isTunnelErr = vmTunnels.some(k => net[k] && !tunnelUp(net[k]));
-    const isDnsErr = net.dns4 !== '✓' || net.dns6 !== '✓';
-    const isIpErr = net.ipv4 !== '✓' || net.ipv6 !== '✓';
-    const tsState = net.tailscale_state || (net.tailscale ? '' : 'OFFLINE');
-    const isTsErr = tsState ? tsState !== 'Running' : /offline|stopped|error|needs/i.test(net.tailscale || '');
-    const isNetAlertErr = hasAlert('IPv6') || hasAlert('VPN') || hasAlert('DNS');
-    const networkErr = isIpv6MonErr || isTunnelErr || isDnsErr || isIpErr || isTsErr || isNetAlertErr;
-
-    const svc = renderServices(pi5.services);
-
-    let ipv6Html = '';
-    if (ipv6Mon && ipv6Mon.history) {
-      const bars = ipv6Mon.history.map(h => {
-        const t = esc(ist.format(new Date(h.time * 1000)));
-        return '<div class="spark-bar ' + (h.status === 1 ? 'up' : 'down') + '" title="' + t + '" data-act="spark" data-arg="' + t + '"></div>';
-      }).join('');
-      const ipv6Label = ipv6Mon.stale ? 'STALE' : (ipv6Mon.state || 'unknown').toUpperCase();
-      const ipv6Hint = ipv6Mon.stale
-        ? 'Last check ' + fmtTime(ipv6Mon.last_check ? ipv6Mon.last_check * 1000 : null) + ' · tap graph for times'
-        : ipv6Mon.since ? ipv6Label + ' since ' + fmtTime(ipv6Mon.since * 1000) + ' · tap graph for times' : 'Tap graph to view time';
-      ipv6Html = row('IPv6 Status (24h)', esc(ipv6Label), !ipv6Mon.stale && ipv6Mon.state === 'up' ? 'ok' : 'err') +
-        '<div id="ipv6-scroll" style="width: 100%; overflow-x: auto; margin-bottom: 4px; border-radius: 3px;"><div class="sparkline">' + bars + '</div></div>' +
-        '<div id="ipv6-spark-time" class="spark-time-display">' + esc(ipv6Hint) + '</div>';
-    }
-
-    const memVal = '<span style="display:flex; flex-direction:column; align-items:flex-end;"><span>' + renderTrend(pi5._trends?.ram, ramPct, '%') +
-      '</span><span class="speed-tag">(' + esc(sys.ram_u) + '/' + esc(sys.ram_t) + ' MiB)</span></span>';
-
-    dash.innerHTML =
-      card('', computeErr,
-        '<h3><span>System Compute</span> <div class="header-actions"><span>' + esc(sys.uptime) + '</span>' + muteBtn('compute') + '</div></h3>' +
-        row('Crash Log', isCrashErr ? esc(sys.crash_msg) : 'CLEAN', isCrashErr ? 'err' : 'ok') +
-        row('Temp (Fan: ' + esc(sys.fan) + ')', renderTrend(pi5._trends?.temp, sys.temp, '°C'), isTempErr ? 'err' : 'ok') +
-        row('Load Average', esc(sys.load)) +
-        row('I/O Wait', esc(sys.iowait) + '%', isIoErr ? 'err' : 'ok') +
-        row('OOM Kills / Zombies', esc(sys.oom) + ' | ' + esc(sys.zombies), isOomErr ? 'err' : 'ok') +
-        row('Throttle Status', esc(sys.throttle) + (isThrottlePast && !isThrottleNow ? ' (since boot)' : ''), isThrottleNow ? 'err' : (isThrottlePast ? 'warn' : 'ok')) +
-        '<div style="margin-top:15px;"></div>' + row('Memory Usage', memVal, isRamErr ? 'err' : '') +
-        bar(ramPct, isRamErr) +
-        '<div class="subtext">CPU: ' + esc(proc.cpu_top) + '\nRAM: ' + esc(proc.ram_top) + '\nIO:  ' + esc(proc.io_top || 'none') + '\nSWAP: ' + esc(sys.swap) + ' MiB</div>'
-      ) +
-      card('', storageErr,
-        '<h3><span>Volume Metrics</span> <div class="header-actions"><span>Inodes: <span class="' + (isInodeErr ? 'val err' : '') + '">' + esc(st.inodes) + '%</span></span>' + muteBtn('storage') + '</div></h3>' +
-        row('Boot SSD <span class="speed-tag">[' + esc(fmtIO(io.boot)) + ']</span>', pctCell(st.boot_pct), pctCls(st.boot_pct)) +
-        bar(bootPct, bootPct >= 90) +
-        row('WD HDD <span class="speed-tag">[' + esc(fmtIO(io.wd)) + ']</span>', pctCell(st.wd_pct), pctCls(st.wd_pct)) +
-        row('Toshiba HDD <span class="speed-tag">[' + esc(fmtIO(io.toshiba)) + ']</span>', pctCell(st.toshiba_pct), pctCls(st.toshiba_pct)) +
-        '<div style="margin-top:10px;"></div>' +
-        row('USB-BUS (Boot)', esc(st.usb_boot), usbErr(st.usb_boot) ? 'err' : 'info') +
-        row('USB-BUS (WD)', esc(st.usb_wd), usbErr(st.usb_wd) ? 'err' : 'info') +
-        row('USB-BUS (Toshiba)', esc(st.usb_tosh), usbErr(st.usb_tosh) ? 'err' : 'info') +
-        '<div style="margin-top:10px;"></div>' +
-        row('File System / FD', esc(st.filesys) + ' | ' + esc(st.fd), isFsErr ? 'err' : 'ok') +
-        '<div class="subtext">SSD TBW: ' + esc(st.boot_tbw) + '</div>'
-      ) +
-      card('card-wide', networkErr,
-        '<h3><span>Network Interface</span> <div class="header-actions">' + muteBtn('network') + '</div></h3>' +
-        ipv6Html +
-        row('IPv6 / VPN / DNS Alerts', isNetAlertErr ? 'ERRORS' : 'CLEAN', isNetAlertErr ? 'err' : 'ok') +
-        row('Traffic', esc(net.traffic)) +
-        '<div class="data-row" style="align-items: flex-start;"><span>OCI Tunnels</span> <span class="val" style="display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px; max-width: 65%;">' +
-          vmTunnels.map((k, i) => renderTunnel(net[k], 'VM' + (i + 1))).join('') +
-        '</span></div>' +
-        '<div id="handshake-display" class="spark-time-display" style="margin-bottom: 12px; margin-top: 0;">Tap a VM badge for handshake time</div>' +
-        row('DNS Reach (v4 / v6)', esc(net.dns4) + ' / ' + esc(net.dns6), isDnsErr ? 'err' : 'ok') +
-        row('IP Config (v4 / v6)', esc(net.ipv4) + ' / ' + esc(net.ipv6), isIpErr ? 'err' : 'ok') +
-        '<div style="margin-top:10px;"></div>' +
-        row('Tailscale', esc(tsState || (net.tailscale || '').split(' ')[0]) + (net.tailscale && net.tailscale !== 'OFFLINE' ? ' <span class="speed-tag">' + esc(net.tailscale) + '</span>' : ''), isTsErr ? 'err' : 'ok') +
-        '<div class="subtext" style="margin-bottom:15px; margin-top:0;">PiVPN: ' + esc(net.pivpn || 'No active clients') + '</div>' +
-        '<h3 class="sub"><span>SERVICES</span> <div class="header-actions">' + muteBtn('services') + '</div></h3>' +
-        '<div class="services-grid">' + svc.html + '</div>' +
-        '<div class="subtext" style="color:var(--warning);">UNHEALTHY CONTAINERS: ' + esc(pi5.docker?.unhealthy || 'none') + '\nSTOPPED CONTAINERS: ' + esc(pi5.docker?.down || 'none') + '</div>' +
-        logBox(svc.log)
-      );
-
-    requestAnimationFrame(() => {
-      const scroller = $('ipv6-scroll');
-      if (scroller) scroller.scrollLeft = scroller.scrollWidth;
+  function services(obj) {
+    return Object.entries(obj || {}).map(([name, s]) => {
+      const health = s.health || '', status = s.status || 'unknown';
+      let cls = '';
+      if (health === 'DOWN' || health === 'ERRORS_FOUND') cls = 'bad';
+      else if (health === 'DISABLED') cls = 'off';
+      else if (status === 'inactive' || status === 'not running') cls = 'warn';
+      else if (health === 'INFO') cls = 'off';
+      return { name, status: health === 'DISABLED' ? 'disabled' : status, cls, err: s.last_error || '', grabbed: s.grabbed === 'yes' };
     });
   }
 
-  function renderVMs(data) {
-    const dash = $('dash-vms');
-    const ids = data._vms || Object.keys(data).filter(k => /^vm[0-9]+$/.test(k)).sort();
-    const vms = ids.map(id => data[id]);
-    const newest = vms.map(vm => vm?._meta?.fetched_at).filter(Boolean).sort().pop();
-
-    $('ts-vms').innerHTML = 'UPLINK: ' + vms.map((vm, i) => uplinkLine(vm, 'VM' + (i + 1))).join(' | ') +
-      (newest ? ' | DATA: <span style="color: var(--text);">' + esc(fmtTime(newest)) + '</span>' : '');
-
-    dash.innerHTML = vms.map((vm, idx) => {
-      const fallback = 'VM' + (idx + 1);
-      if (!vm || !vm.system) return card('', true, '<h3>' + fallback + ' DATA UNAVAILABLE</h3>');
-
-      const sys = vm.system, net = vm.network || {}, cache = vm.cache_stats || {};
-      const ramPct = num(sys.ram_pct), diskPct = num(sys.disk_pct);
-      const isRamErr = ramPct >= 85;
-      const isDiskErr = diskPct >= 90;
-      const isTunnelErr = net.pi_tunnel !== 'REACHABLE';
-      const isOomErr = !!sys.oom_kills && sys.oom_kills !== 'none';
-      const svc = renderServices(vm.services);
-      const offline = vm._online === false;
-
-      return card('', svc.hasErr || isRamErr || isDiskErr || isTunnelErr || isOomErr || offline,
-        '<h3><span>' + esc(vm.hostname || fallback) + (offline ? ' <span class="badge danger">OFFLINE</span>' : '') + '</span> <div class="header-actions"><span>' + esc(sys.uptime) + '</span></div></h3>' +
-        row('Load Average / CPU Steal', esc(sys.load) + ' | ' + renderTrend(vm._trends?.steal, sys.cpu_steal, '%')) +
-        row('Memory (' + esc(sys.ram_pct) + '%)', esc(sys.ram_u) + ' / ' + esc(sys.ram_t) + ' MiB', isRamErr ? 'err' : '') +
-        row('Disk (' + esc(sys.disk_pct) + '%)', esc(sys.disk_info), isDiskErr ? 'err' : '') +
-        row('Streaming Cache <span style="color:var(--info)">(' + esc(cache.hit_rate_pct || '0') + '%)</span>',
-          '<span style="color:var(--success)">' + esc(cache.hits_formatted || '0') + '</span> <span style="color:var(--text-muted)">|</span> <span style="color:var(--warning)">' + esc(cache.misses_formatted || cache.misses || '0') + '</span>') +
-        row('Pi5 Tunnel' + (net.pi_tunnel_ip ? ' (' + esc(net.pi_tunnel_ip) + ')' : ''), esc(net.pi_tunnel || 'unknown'), isTunnelErr ? 'err' : 'ok') +
-        row('OOM Kills', esc(sys.oom_kills), isOomErr ? 'err' : 'ok') +
-        '<h3 class="sub"><span>SERVICES</span></h3>' +
-        '<div class="services-grid">' + svc.html + '</div>' +
-        logBox(svc.log)
-      );
-    }).join('');
-    dash.style.display = 'grid';
-  }
-
-  function render(data) {
-    state.data = data;
-    state.mutes = data._mutes || {};
-    renderGlobalHUD(data);
-    renderPi5(data.pi5);
-    renderVMs(data);
-  }
-
-  // Credentials are kept in memory for this tab only and dropped on a 401.
-  function getCreds() {
-    if (state.creds) return state.creds;
-    const u = prompt('Admin User:');
-    if (!u) return null;
-    const p = prompt('Passcode:');
-    if (!p) return null;
-    state.creds = 'Basic ' + btoa(u + ':' + p);
-    return state.creds;
-  }
-
-  async function authFetch(url, opts) {
-    const creds = getCreds();
-    if (!creds) return null;
-    const res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: creds } });
-    if (res.status === 401) {
-      state.creds = null;
-      alert('ACCESS DENIED');
-      return null;
+  // Which hub node an alert belongs to, so tapping the alert opens the right place.
+  function alertNode(a, m) {
+    const t = a.text.toLowerCase();
+    const vm = m.vms.find(v => v.host === a.host || v.name === a.host);
+    if (vm) return vm.id;
+    if (a.cat === 'storage') {
+      if (/\bwd\b/.test(t)) return 'disk:wd';
+      if (/toshiba/.test(t)) return 'disk:toshiba';
+      if (/boot/.test(t)) return 'disk:boot';
     }
+    if (a.cat === 'network') {
+      if (/tailscale/.test(t)) return 'ts';
+      if (/pivpn|wg0/.test(t)) return 'vpn';
+      if (/dns|ipv4|ipv6|internet/.test(t)) return 'net';
+    }
+    return 'pi5';
+  }
+
+  // ---------- hub nodes ----------
+  function nodes(m) {
+    const ofNode = id => m.alerts.filter(a => alertNode(a, m) === id);
+    const status = (id, extraBad) => {
+      const al = ofNode(id);
+      if (extraBad || al.some(a => !a.muted)) return 'bad';
+      return al.length ? 'warn' : 'ok';
+    };
+    const vpnOn = m.vpn.filter(c => c.online).length;
+    const tsP = m.ts.peers;
+    const netBad = !m.net.ip4 || !m.net.dns4 || !m.net.dns6 || (m.net.mon && (m.net.mon.stale || (m.net.mon.history?.length && m.net.mon.state !== 'up')));
+    const list = [
+      { id: 'net', name: 'Internet', val: m.net.ms != null ? m.net.ms.toFixed(0) + ' ms' : (m.net.ip4 && m.net.ip6 ? 'v4 ✓ v6 ✓' : 'check'), st: status('net', netBad), flow: 6 },
+      { id: 'vpn', name: 'PiVPN', val: m.vpn.length ? vpnOn + '/' + m.vpn.length + ' online' : 'no clients', st: status('vpn'), flow: vpnOn ? 2 : 0 },
+      ...m.vms.map((v, i) => {
+        const t = m.tunnels[i];
+        const down = !v.online ? 'off' : (!t.up || !v.tunnelOk) ? 'bad' : '';
+        return { id: v.id, name: v.name, val: !v.online ? 'offline' : down ? 'tunnel down' : 'RAM ' + v.ram + '%', st: !v.online ? 'off' : status(v.id, down === 'bad'),
+          link: down || 'ok', flow: down ? 0 : 1 + Math.min(((t.rate?.rx_bps || 0) + (t.rate?.tx_bps || 0)) / 4000, 6) };
+      }),
+      { id: 'ts', name: 'Tailscale', val: m.ts.state !== 'Running' ? (m.ts.state || 'offline').toLowerCase() : tsP ? tsP.online + '/' + tsP.total + ' peers' : 'running',
+        st: status('ts', m.ts.state && m.ts.state !== 'Running'), flow: tsP && tsP.online ? 2 : 0 },
+      ...m.disks.slice().reverse().map(dk => ({ id: 'disk:' + dk.id, name: dk.label.replace(' HDD', ''), val: !dk.online ? 'offline' : dk.pct == null ? 'error' : dk.pct + '% full',
+        st: status('disk:' + dk.id, !dk.online), flow: (dk.read_mbs || 0) + (dk.write_mbs || 0), wide: Math.min(((dk.read_mbs || 0) + (dk.write_mbs || 0)) / 25, 3) })),
+    ];
+    const N = list.length, CX = 210, CY = 215, RX = 160, RY = 175;
+    list.forEach((n, i) => { const a = (-90 + i * 360 / N) * Math.PI / 180; n.x = CX + RX * Math.cos(a); n.y = CY + RY * Math.sin(a); });
+    return list;
+  }
+
+  const stroke = s => s === 'bad' ? COL.bad : s === 'warn' ? COL.warn : s === 'off' ? COL.off : COL.edge;
+  const dotCol = s => s === 'bad' ? COL.bad : s === 'warn' ? COL.warn : s === 'off' ? COL.off : COL.good;
+
+  function spoke(n) {
+    const CX = 210, CY = 215, NW = 88, NH = 42;
+    const dx = n.x - CX, dy = n.y - CY, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
+    const x1 = CX + ux * 58, y1 = CY + uy * 58;
+    const k = Math.min((NW / 2 + 3) / Math.abs(ux || 1e-6), (NH / 2 + 3) / Math.abs(uy || 1e-6));
+    const x2 = n.x - ux * k, y2 = n.y - uy * k, mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+    if (n.link === 'bad' || n.link === 'off') {
+      const c = n.link === 'bad' ? COL.bad : COL.off;
+      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="2" stroke-dasharray="5 4"/>` +
+        (n.link === 'bad' ? `<g transform="translate(${mx},${my})"><circle r="9" fill="#0f1214" stroke="${c}" stroke-width="1.5"/><path d="M-3.5 -3.5 L3.5 3.5 M3.5 -3.5 L-3.5 3.5" stroke="${c}" stroke-width="1.8"/></g>` : '');
+    }
+    const bad = n.st === 'bad';
+    let out = `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${bad ? COL.bad : COL.link}" stroke-width="${1.6 + (n.wide || 0)}" stroke-linecap="round"/>`;
+    if (n.flow > 0) {
+      const dur = Math.max(1, 4.5 - n.flow / 4).toFixed(2);
+      for (let i = 0; i < 2; i++) out += `<circle class="pkt" r="2.6" fill="${bad ? COL.bad : '#cfd6d4'}"><animateMotion dur="${dur}s" begin="-${(i * dur / 2 + 0.01).toFixed(2)}s" repeatCount="indefinite" path="M${x2} ${y2} L${x1} ${y1}"/></circle>`;
+    }
+    return out;
+  }
+
+  function nodeSvg(n) {
+    const NW = 88, NH = 42, x = n.x - NW / 2, y = n.y - NH / 2;
+    return `<g class="node ${state.sel === n.id ? 'sel' : ''}" data-open="${esc(n.id)}" role="button" tabindex="0" aria-label="${esc(n.name + ', ' + n.val)}">
+      <rect class="frame" x="${x}" y="${y}" width="${NW}" height="${NH}" rx="10" fill="#171c1f" stroke="${stroke(n.st)}" stroke-width="1.3"/>
+      <circle cx="${x + 12}" cy="${y + 14}" r="3.5" fill="${dotCol(n.st)}"/>
+      <text x="${x + 21}" y="${y + 18}" font-size="12.5" font-weight="600">${esc(n.name)}</text>
+      <text x="${x + 10}" y="${y + 33}" font-size="11" class="m" fill="${n.st === 'bad' ? COL.bad : COL.sub}">${esc(n.val)}</text>
+    </g>`;
+  }
+
+  function hub(m, ns) {
+    const CX = 210, CY = 215, r = 50, s = m.pi.sys;
+    const ram = (num(s.ram_pct) || 0) / 100, a0 = -Math.PI / 2, a1 = a0 + ram * 2 * Math.PI;
+    const arc = ram > 0 ? `<path d="M${CX + r * Math.cos(a0)} ${CY + r * Math.sin(a0)} A${r} ${r} 0 ${ram > .5 ? 1 : 0} 1 ${CX + r * Math.cos(a1)} ${CY + r * Math.sin(a1)}" fill="none" stroke="${ram >= .85 ? COL.bad : '#b9c2c0'}" stroke-width="3" stroke-linecap="round"/>` : '';
+    const piAl = m.alerts.filter(a => alertNode(a, m) === 'pi5');
+    const piSt = !m.pi.online ? 'off' : piAl.some(a => !a.muted) ? 'bad' : piAl.length ? 'warn' : 'ok';
+    return `<svg class="hub" viewBox="0 0 420 430" aria-label="Network map">
+      ${ns.map(spoke).join('')}
+      <g class="node ${state.sel === 'pi5' ? 'sel' : ''}" data-open="pi5" role="button" tabindex="0" aria-label="Raspberry Pi 5">
+        <circle class="frame" cx="${CX}" cy="${CY}" r="57" fill="#171c1f" stroke="${stroke(piSt)}" stroke-width="1.5"/>
+        <circle cx="${CX}" cy="${CY}" r="${r}" fill="none" stroke="#2a3135" stroke-width="3"/>${arc}
+        <text x="${CX}" y="${CY - 8}" text-anchor="middle" font-size="17" font-weight="700">Pi 5</text>
+        ${m.pi.online ? `<text x="${CX}" y="${CY + 10}" text-anchor="middle" font-size="11.5" class="m" fill="${COL.sub}">${esc(s.temp)}°C</text>
+        <text x="${CX}" y="${CY + 25}" text-anchor="middle" font-size="11.5" class="m" fill="${COL.sub}">mem ${esc(s.ram_pct)}%</text>`
+        : `<text x="${CX}" y="${CY + 14}" text-anchor="middle" font-size="12" class="m" fill="${COL.bad}">offline</text>`}
+      </g>
+      ${ns.map(nodeSvg).join('')}
+    </svg>`;
+  }
+
+  function ipv6Chart(mon, h = 30) {
+    const hist = mon?.history || [];
+    if (!hist.length) return '<div class="note">No IPv6 checks recorded yet.</div>';
+    // fold into 96 columns; a column is red if any check in it failed
+    const per = Math.max(1, Math.ceil(hist.length / 96)), cols = [];
+    for (let i = 0; i < hist.length; i += per) cols.push(hist.slice(i, i + per).every(x => x.status === 1));
+    const w = 300, cw = w / cols.length;
+    const first = hist[0].time * 1000;
+    return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none" style="display:block">
+      ${cols.map((ok, i) => `<rect x="${(i * cw).toFixed(2)}" y="${ok ? h * .2 : 0}" width="${Math.max(cw - .6, .4).toFixed(2)}" height="${ok ? h * .6 : h}" fill="${ok ? '#33413a' : '#ff5a45'}"/>`).join('')}
+    </svg><div class="axis"><span>${esc(istTime.format(first))}</span><span>now</span></div>`;
+  }
+
+  const outages = mon => { let n = 0, prev = 1; for (const x of mon?.history || []) { if (x.status !== 1 && prev === 1) n++; prev = x.status === 1 ? 1 : 0; } return n; };
+
+  const spark = (arr, warnAt) => {
+    if (!arr || arr.length < 2) return '';
+    const w = 100, h = 26, lo = Math.min(...arr), hi = Math.max(...arr), span = (hi - lo) || 1;
+    const pts = arr.map((v, i) => [(i * (w - 6) / (arr.length - 1) + 3).toFixed(1), (h - 4 - (v - lo) / span * (h - 8)).toFixed(1)]);
+    const last = pts[pts.length - 1], hot = warnAt != null && arr[arr.length - 1] >= warnAt;
+    return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline points="${pts.map(p => p.join(',')).join(' ')}" fill="none" stroke="${hot ? COL.warn : '#7d888c'}" stroke-width="1.5" vector-effect="non-scaling-stroke"/><circle cx="${last[0]}" cy="${last[1]}" r="2.5" fill="#e9ecea"/></svg>`;
+  };
+
+  // ---------- detail sheet building blocks ----------
+  const X = '<svg viewBox="0 0 14 14"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+  const head = (eyebrow, title, pill, pillCls) => `<div class="grab"></div><div class="sh-head"><div class="ttl"><div class="eyebrow">${esc(eyebrow)}</div><h2>${esc(title)}</h2></div>${pill ? `<span class="pill ${pillCls}">${esc(pill)}</span>` : ''}<button class="x" data-close aria-label="Close">${X}</button></div>`;
+  const tile = (l, v, unit, sub, cls, extra) => `<div class="tile ${cls || ''}"><div class="l">${esc(l)}</div><div class="v">${esc(v)}${unit ? `<small>${esc(unit)}</small>` : ''}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ''}${extra || ''}</div>`;
+  const row = (k, v, cls, sub) => `<div class="row"><div class="k">${esc(k)}${sub ? `<small>${esc(sub)}</small>` : ''}</div><div class="v ${cls || ''}">${esc(v)}</div></div>`;
+  const sw = (cat, on) => `<button class="sw" role="switch" aria-checked="${on}" data-mute="${esc(cat)}" aria-label="Mute ${esc(catName(cat))} alerts"></button>`;
+  const bar = (pct, w, b) => `<div class="bar"><i class="${lvl(pct, w, b)}" style="width:${Math.min(Math.max(pct || 0, 0), 100)}%"></i><b style="left:${b}%"></b></div>`;
+
+  function alertsFor(id, m) {
+    const al = m.alerts.filter(a => alertNode(a, m) === id);
+    const cats = [...new Set(al.map(a => a.cat))];
+    return cats.map(c => {
+      const list = al.filter(a => a.cat === c), muted = !!m.mutes[c];
+      return `<div class="alert ${muted ? 'muted' : ''}">${list.map(a => `<p>${esc(a.text)}</p>`).join('')}
+        <div class="mute-row"><div class="k">${muted ? 'Muted: no Slack messages for ' : 'Mute '}${esc(catName(c).toLowerCase())} alerts</div>${sw(c, muted)}</div></div>`;
+    }).join('');
+  }
+
+  const svcList = list => list.length ? `<div class="group">${list.map(s => `<div class="row"><span class="dot ${s.cls}"></span><div class="k">${esc(s.name)}${s.err ? `<small>${esc(s.err)}</small>` : ''}${s.grabbed ? '<small>ARM instance grabbed</small>' : ''}</div><div class="v ${s.cls === 'bad' ? 'bad' : s.cls === 'warn' ? 'warn' : 'dim'}">${esc(s.status)}</div></div>`).join('')}</div>` : '<div class="note">No services reported.</div>';
+
+  function piSheet(m) {
+    const s = m.pi.sys, p = m.pi.procs, tr = m.pi.trends;
+    if (!m.pi.online) return head('Home server', 'Raspberry Pi 5', 'Offline', 'off') + alertsFor('pi5', m) + `<div class="note">Last good data ${esc(ago(m.pi.meta?.fetched_at))}.</div>`;
+    const thr = parseInt(s.throttle, 16), thrNow = Number.isNaN(thr) || (thr & 0xF) !== 0, thrPast = !Number.isNaN(thr) && (thr & 0xF0000) !== 0;
+    const al = m.alerts.filter(a => alertNode(a, m) === 'pi5' && !a.muted).length;
+    const down = m.pi.services.filter(x => x.cls === 'bad').length;
+    return head('Home server · up ' + shortUptime(s.uptime), 'Raspberry Pi 5', al ? al + ' alert' + (al > 1 ? 's' : '') : 'Healthy', al ? 'bad' : 'ok') +
+      alertsFor('pi5', m) +
+      `<div class="tiles">
+        ${tile('CPU temp', s.temp, '°C', 'fan level ' + (s.fan ?? '—'), lvl(num(s.temp), 70, 75), spark(tr.temp, 70))}
+        ${tile('Memory', s.ram_pct, '%', fmtBytes(num(s.ram_u) * 1048576) + ' of ' + fmtBytes(num(s.ram_t) * 1048576), lvl(num(s.ram_pct), 75, 85), spark(tr.ram, 85))}
+        ${tile('Load', String(s.load || '').split(' ')[0], '', '5 / 15 min: ' + String(s.load || '').split(' ').slice(1).join(' / '))}
+      </div>
+      <div class="group">
+        ${row('Throttling', thrNow ? 'now' : thrPast ? 'earlier since boot' : 'none', thrNow ? 'bad' : thrPast ? 'warn' : 'good', s.throttle_desc && s.throttle_desc !== 'none' ? s.throttle_desc : '')}
+        ${row('I/O wait', s.iowait + '%', num(s.iowait) > 50 ? 'bad' : '')}
+        ${row('Out-of-memory kills', s.oom === 'none' ? 'none' : s.oom_victims, s.oom === 'none' ? 'good' : 'bad')}
+        ${row('Zombie processes', s.zombies, num(s.zombies) > 5 ? 'bad' : '')}
+        ${row('Swap used', s.swap + ' MiB')}
+        ${row('Crash log', s.crash_msg === 'none' ? 'clean' : s.crash_msg, s.crash_msg === 'none' ? 'good' : 'bad')}
+      </div>
+      <div class="sec"><span>Busiest processes</span></div>
+      <div class="group">${[['CPU', p.cpu_top], ['Memory', p.ram_top], ['Disk I/O', p.io_top]].map(([k, v]) => `<div class="row"><div class="k">${esc(k)}<small class="mono">${esc(String(v || 'none').trim().split(/\)\s+/).join(')  ·  '))}</small></div></div>`).join('')}</div>
+      <div class="sec"><span>Services</span><span>${m.pi.services.length - down} of ${m.pi.services.length} healthy</span></div>
+      ${svcList(m.pi.services)}
+      <div class="group" style="margin-top:8px">${row('Unhealthy containers', m.pi.docker.unhealthy || 'none', m.pi.docker.unhealthy && m.pi.docker.unhealthy !== 'none' ? 'bad' : 'good')}${row('Stopped containers', m.pi.docker.down || 'none', m.pi.docker.down && m.pi.docker.down !== 'none' ? 'warn' : 'good')}</div>`;
+  }
+
+  // Pi ⇄ VM diagram: the top arrow is what the Pi sees (WireGuard handshake + ping),
+  // the bottom arrow is the VM pinging the Pi back.
+  function linkHero(v, t) {
+    const piSide = t.up, vmSide = v.online ? v.tunnelOk : null;
+    const c1 = piSide ? COL.good : COL.bad, c2 = vmSide == null ? COL.off : vmSide ? COL.good : COL.bad;
+    const l1 = piSide ? (t.hs != null ? 'handshake ' + fmtAge(t.hs) + ' ago' : t.hsText || 'reachable') + (t.ms != null ? ' · ' + t.ms + ' ms' : '') : 'no reply from ' + v.name;
+    const l2 = vmSide == null ? 'VM not reporting' : vmSide ? 'ping ok' + (v.piMs != null ? ' · ' + v.piMs + ' ms' : '') : 'cannot reach the Pi';
+    const box = (x, label) => `<rect x="${x}" y="22" width="70" height="50" rx="10" fill="#171c1f" stroke="${COL.edge}"/><text x="${x + 35}" y="52" text-anchor="middle" font-size="14" font-weight="700">${esc(label)}</text>`;
+    const arrow = (y, dir, c, dashed) => {
+      const [a, b] = dir > 0 ? [80, 240] : [240, 80];
+      const head = dir > 0 ? `M${b - 7} ${y - 5} L${b} ${y} L${b - 7} ${y + 5}` : `M${b + 7} ${y - 5} L${b} ${y} L${b + 7} ${y + 5}`;
+      return `<line x1="${a}" y1="${y}" x2="${b}" y2="${y}" stroke="${c}" stroke-width="2" ${dashed ? 'stroke-dasharray="5 4"' : ''}/><path d="${head}" fill="none" stroke="${c}" stroke-width="2"/>`;
+    };
+    return `<div class="link-hero"><svg viewBox="0 0 320 94">
+      ${box(5, 'Pi 5')}${box(245, v.name)}
+      ${arrow(36, 1, c1, !piSide)}<text x="160" y="28" text-anchor="middle" font-size="11" fill="${piSide ? COL.sub : COL.bad}">${esc(l1)}</text>
+      ${arrow(60, -1, c2, !vmSide)}<text x="160" y="80" text-anchor="middle" font-size="11" fill="${vmSide === false ? COL.bad : COL.sub}">${esc(l2)}</text>
+    </svg></div>`;
+  }
+
+  function vmSheet(v, m) {
+    const t = m.tunnels[m.vms.indexOf(v)];
+    if (!v.online) return head('Oracle VM · ' + v.host, v.name, 'Offline', 'off') + alertsFor(v.id, m) + linkHero(v, t) + `<div class="note">Last good data ${esc(ago(v.meta?.fetched_at))}.</div>`;
+    const bad = m.alerts.filter(a => alertNode(a, m) === v.id && !a.muted).length || !t.up || !v.tunnelOk;
+    return head('Oracle VM · ' + v.host, v.name, bad ? (!t.up || !v.tunnelOk ? 'Tunnel down' : 'Needs attention') : 'Healthy', bad ? 'bad' : 'ok') +
+      alertsFor(v.id, m) +
+      '<div class="sec" style="margin-top:0"><span>Tunnel to the Pi</span></div>' + linkHero(v, t) +
+      `<div class="tiles">
+        ${tile('Memory', v.ram, '%', v.ram_u != null ? fmtBytes(v.ram_u * 1048576) + ' of ' + fmtBytes(v.ram_t * 1048576) : '', lvl(v.ram, 75, 85))}
+        ${tile('Disk', v.disk, '%', v.diskInfo ? String(v.diskInfo).split(' (')[0] : '', lvl(v.disk, 80, 90))}
+        ${tile('CPU steal', v.steal, '%', 'load ' + String(v.load || '').split(' ')[0], '', spark(v.stealTrend))}
+      </div>
+      <div class="group">
+        ${t.rate ? row('Tunnel traffic', '↓ ' + fmtRate(t.rate.tx_bps) + '  ↑ ' + fmtRate(t.rate.rx_bps), '', 'average since the last poll, from the Pi') : ''}
+        ${v.cache ? row('Stream cache hit rate', v.cache + '%', '', (v.hits || 0) + ' hits · ' + (v.misses || 0) + ' misses today') : ''}
+        ${row('Out-of-memory kills', v.oom === 'none' ? 'none' : v.oomVictims, v.oom === 'none' ? 'good' : 'bad')}
+        ${row('Uptime', shortUptime(v.uptime))}
+        ${t.endpoint ? row('Public endpoint', t.endpoint, 'dim') : ''}
+      </div>
+      <div class="sec"><span>Services</span></div>${svcList(v.services)}`;
+  }
+
+  function diskSheet(dk, m) {
+    const id = 'disk:' + dk.id;
+    const free = dk.size_bytes != null && dk.used_bytes != null ? dk.size_bytes - dk.used_bytes : null;
+    const pill = !dk.online ? ['Offline', 'bad'] : dk.pct >= 90 ? ['Nearly full', 'bad'] : dk.pct >= 80 ? ['Filling up', 'warn'] : dk.smart !== 'ok' ? ['SMART warning', 'bad'] : ['Healthy', 'ok'];
+    return head('Drive on the Pi', dk.label, pill[0], pill[1]) + alertsFor(id, m) +
+      `<div class="cap"><div class="big"><b>${esc(dk.pct ?? '—')}%</b><span>${free != null ? esc(fmtBytes(free)) + ' free' : ''}</span></div>
+        ${bar(dk.pct, 80, 90)}<div class="bar-l"><span>${dk.used_bytes != null ? esc(fmtBytes(dk.used_bytes)) + ' used' : ''}</span><span>${dk.size_bytes != null ? esc(fmtBytes(dk.size_bytes)) : ''} · alert at 90%</span></div></div>
+      <div class="tiles">${tile('Reading', dk.read_mbs ?? '—', 'MB/s', 'right now')}${tile('Writing', dk.write_mbs ?? '—', 'MB/s', 'right now')}</div>
+      <div class="group">
+        ${row('USB link', dk.usb_mbps ? (dk.usb_mbps >= 5000 ? dk.usb_mbps / 1000 + ' Gbps' : dk.usb_mbps + ' Mbps') : 'offline', dk.usb_mbps ? (dk.usb_mbps < 5000 ? 'warn' : '') : 'bad', dk.usb_driver ? 'driver ' + dk.usb_driver + (dk.usb_driver === 'uas' ? ' (fast)' : '') : '')}
+        ${row('SMART', dk.smart === 'ok' ? 'no problems' : dk.smart, dk.smart === 'ok' ? 'good' : 'bad')}
+        ${dk.id === 'boot' ? row('Lifetime writes', m.pi.st.boot_tbw || '—', 'dim') + row('Root filesystem', m.pi.st.filesys === 'RW' ? 'read-write' : m.pi.st.filesys, m.pi.st.filesys === 'RW' ? 'good' : 'bad') + row('Inodes used', m.pi.st.inodes + '%', num(m.pi.st.inodes) >= 90 ? 'bad' : '') : ''}
+      </div>`;
+  }
+
+  function netSheet(m) {
+    const n = m.net, mon = n.mon, ok = (b, t, f) => [b ? t : f, b ? 'good' : 'bad'];
+    const v6 = !mon ? ok(n.ip6, 'up', 'down') : mon.stale ? ['monitor stale', 'warn'] : ok(mon.state === 'up', 'up', 'down');
+    const tr = n.traffic;
+    const bad = !n.ip4 || !n.dns4 || !n.dns6 || v6[1] !== 'good';
+    return head('Checked from the Pi', 'Internet', bad ? 'Problem' : 'Connected', bad ? 'bad' : 'ok') + alertsFor('net', m) +
+      `<div class="tiles">
+        ${tile('IPv4', n.ip4 ? '✓' : '✗', '', n.ms != null ? n.ms + ' ms to 1.1.1.1' : '', n.ip4 ? 'good' : 'bad')}
+        ${tile('IPv6', v6[1] === 'good' ? '✓' : '✗', '', mon?.since ? (mon.state === 'up' ? 'up' : 'down') + ' since ' + istTime.format(mon.since * 1000) : v6[0], v6[1])}
+        ${tile('DNS', n.dns4 && n.dns6 ? '✓' : '✗', '', 'v4 ' + (n.dns4 ? 'ok' : 'failing') + ' · v6 ' + (n.dns6 ? 'ok' : 'failing'), n.dns4 && n.dns6 ? 'good' : 'bad')}
+      </div>
+      <div class="sec"><span>IPv6 from Cloudflare, last 24 h</span><span>${outages(mon)} outage${outages(mon) === 1 ? '' : 's'}</span></div>
+      ${ipv6Chart(mon, 34)}
+      <div class="sec"><span>Traffic</span></div>
+      <div class="group">${tr ? row('Today', '↓ ' + tr.today.rx + '  ↑ ' + tr.today.tx) + row('This month', '↓ ' + tr.month.rx + '  ↑ ' + tr.month.tx) : row('Today', n.trafficText || '—')}</div>`;
+  }
+
+  function vpnSheet(m) {
+    const on = m.vpn.filter(c => c.online).length;
+    return head('WireGuard on wg0', 'PiVPN', on + ' of ' + m.vpn.length + ' connected', on ? 'ok' : 'off') + alertsFor('vpn', m) +
+      (m.vpn.length ? `<div class="group">${m.vpn.map(c => `<div class="row"><span class="dot ${c.online ? '' : 'off'}"></span><div class="k">${esc(c.name)}<small>${c.online ? 'connected now' : c.last_seen ? 'last seen ' + esc(c.last_seen) : 'never connected'}${c.ip ? ' · ' + esc(c.ip) : ''}</small></div><div class="v dim">↓ ${esc(c.rx)} ↑ ${esc(c.tx)}</div></div>`).join('')}</div>`
+        : '<div class="note">No PiVPN clients configured.</div>') +
+      '<div class="note">“Connected” means a WireGuard handshake in the last 3 minutes.</div>';
+  }
+
+  function tsSheet(m) {
+    const t = m.ts, run = t.state === 'Running', p = t.peers;
+    const [ip, host] = String(t.self || '').split(' ');
+    return head('Mesh VPN', 'Tailscale', run ? 'Running' : (t.state || 'Offline'), run ? 'ok' : 'bad') + alertsFor('ts', m) +
+      `<div class="tiles">${tile('Peers online', p ? p.online : '—', p ? 'of ' + p.total : '', '', p && p.online ? 'good' : '')}${tile('State', run ? 'up' : 'down', '', t.state || '', run ? 'good' : 'bad')}</div>
+      <div class="group">${row('This device', host || '—')}${row('Tailscale address', ip && ip !== 'OFFLINE' ? ip : '—', 'dim')}</div>`;
+  }
+
+  function muteSheet(m) {
+    const count = c => m.alerts.filter(a => a.cat === c).length;
+    return `<div class="grab"></div><div class="sh-head"><div class="ttl"><div class="eyebrow">Slack</div><h2>Notifications</h2></div><button class="x" data-close aria-label="Close">${X}</button></div>
+      <div class="group">${CATS.map(([c, name, desc]) => `<div class="row"><div class="k">${esc(name)}${count(c) ? ` <span style="color:${m.mutes[c] ? 'var(--sub)' : 'var(--bad)'};font-size:12px">· ${count(c)} ${m.mutes[c] ? 'muted' : 'active'}</span>` : ''}<small>${esc(desc)}</small></div>${sw(c, !!m.mutes[c])}</div>`).join('')}</div>
+      <p class="note">A muted category stops Slack messages for it. Its alerts still show on this page, greyed out, so nothing is hidden. The setting is shared by every device.</p>`;
+  }
+
+  function authSheet() {
+    return `<div class="grab"></div><div class="sh-head"><div class="ttl"><div class="eyebrow">Admin</div><h2>Sign in</h2></div><button class="x" data-close aria-label="Close">${X}</button></div>
+      <form class="auth" id="auth"><label>User<input name="u" autocomplete="username" required></label><label>Password<input name="p" type="password" autocomplete="current-password" required></label>
+      <div class="err" id="auth-err">${esc(state.authErr || '')}</div><button class="primary">Continue</button></form>
+      <p class="note">Needed to refresh now or change notifications. Kept for this tab only.</p>`;
+  }
+
+  function sheetHtml(m) {
+    if (state.sheet === 'auth') return authSheet();
+    if (state.sheet === 'mutes') return muteSheet(m);
+    const id = state.sel;
+    if (!id) return '';
+    if (id === 'pi5') return piSheet(m);
+    if (id === 'net') return netSheet(m);
+    if (id === 'vpn') return vpnSheet(m);
+    if (id === 'ts') return tsSheet(m);
+    if (id.startsWith('disk:')) { const dk = m.disks.find(x => 'disk:' + x.id === id); return dk ? diskSheet(dk, m) : ''; }
+    const v = m.vms.find(x => x.id === id);
+    return v ? vmSheet(v, m) : '';
+  }
+
+  // ---------- page ----------
+  const BELL = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8a5 5 0 0 1 10 0c0 5 2 6 2 6H3s2-1 2-6"/><path d="M8.5 17a1.7 1.7 0 0 0 3 0"/></svg>';
+  const SYNC = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a6 6 0 0 1-10.4 4.1M4 10a6 6 0 0 1 10.4-4.1"/><path d="M14.5 2.5v3.6h-3.6M5.5 17.5v-3.6h3.6"/></svg>';
+
+  function newestFetch(d) {
+    return [d.pi5, ...(d._vms || []).map(k => d[k])].map(h => h?._meta?.fetched_at).filter(Boolean).sort().pop();
+  }
+
+  function render() {
+    const d = state.data;
+    if (!d) return;
+    const m = model(d);
+    const ns = nodes(m);
+    const live = m.alerts.filter(a => !a.muted);
+    const mutedCount = Object.values(m.mutes).filter(Boolean).length;
+    const newest = newestFetch(d);
+    const staleMin = newest ? (Date.now() - new Date(newest)) / 60000 : Infinity;
+    const machines = 1 + m.vms.length;
+    const open = narrow() && !!(state.sheet || state.sel);
+    const prevSheet = document.querySelector('.sheet');
+    const keepScroll = prevSheet && state.lastKey === (state.sheet || state.sel) ? prevSheet.scrollTop : 0;
+    const animate = open && !state.wasOpen;
+    state.wasOpen = open; state.lastKey = state.sheet || state.sel;
+
+    $('app').innerHTML = `
+      <header><div><h1>${live.length ? `<em>${live.length} problem${live.length > 1 ? 's' : ''}</em> across ${machines} machines` : `<span class="ok">All clear</span> on ${machines} machines`}</h1>
+        <div class="updated ${staleMin > 30 ? 'stale' : ''}">Updated ${esc(newest ? ago(newest) : 'never')}${newest ? ' · ' + esc(ist.format(new Date(newest))) : ''}</div></div>
+        <div class="hbtns"><button class="ibtn" data-mutes aria-label="Notifications">${BELL}${mutedCount ? `<span class="badge">${mutedCount}</span>` : ''}</button>
+        <button class="ibtn ${state.busy ? 'busy' : ''}" data-sync aria-label="Refresh now">${SYNC}</button></div></header>
+      <div>
+        <div class="chips">${m.alerts.length ? m.alerts.map(a => `<button class="chip ${a.muted ? 'muted' : ''}" data-open="${esc(alertNode(a, m))}"><b>${esc((m.vms.find(v => v.host === a.host) || {}).name || a.host)}</b>${esc(a.text)}${a.muted ? ' · muted' : ''}</button>`).join('')
+          : '<span class="chip clear">No active alerts</span>'}</div>
+        ${hub(m, ns)}
+        <div class="hint">Tap anything for details · moving dots show live traffic</div>
+        <div class="legend">
+          <span><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="${COL.link}" stroke-width="2"/></svg>connected</span>
+          <span><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="${COL.bad}" stroke-width="2" stroke-dasharray="5 4"/></svg>down</span>
+          <span><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="${COL.link}" stroke-width="4.5"/></svg>busy drive</span>
+        </div>
+        <div class="strip" data-open="net"><div class="t"><b>IPv6, last 24 hours</b><span>${m.net.mon ? (m.net.mon.stale ? 'monitor stale' : (m.net.mon.state === 'up' ? 'up' : 'down') + (m.net.mon.since ? ' since ' + esc(istTime.format(m.net.mon.since * 1000)) : '')) + ' · ' + outages(m.net.mon) + ' outages' : ''}</span></div>${ipv6Chart(m.net.mon)}</div>
+      </div>
+      <div class="scrim ${open && !animate ? 'open' : ''}" data-close></div>
+      <aside class="sheet ${open && !animate ? 'open' : ''}" aria-live="polite">${sheetHtml(m)}</aside>
+      ${state.toast ? `<div class="toast">${esc(state.toast)}</div>` : ''}`;
+
+    const sh = document.querySelector('.sheet');
+    if (sh && keepScroll) sh.scrollTop = keepScroll;
+    if (animate) requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.querySelector('.sheet')?.classList.add('open');
+      document.querySelector('.scrim')?.classList.add('open');
+    }));
+    if (state.sheet === 'auth') { const f = $('auth'); f.u.focus(); }
+  }
+
+  function openSel(id) { state.sel = id; state.sheet = null; render(); }
+  function closeSheet() { state.sheet = null; state.sel = narrow() ? null : 'pi5'; state.authErr = ''; render(); }
+  function toast(msg) { state.toast = msg; render(); clearTimeout(toast.t); toast.t = setTimeout(() => { state.toast = ''; render(); }, 3500); }
+
+  // ---------- network ----------
+  function needAuth(then) {
+    state.authErr = state.triedCreds ? 'Wrong user or password' : '';
+    state.triedCreds = false;
+    state.pending = then; state.prevSheet = state.sheet; state.sheet = 'auth'; render();
+  }
+
+  async function authed(url, opts) {
+    if (!state.creds) return 'auth';
+    const res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: state.creds } });
+    if (res.status === 401) { state.creds = null; return 'auth'; }
+    state.triedCreds = false;
     return res;
   }
 
-  async function loadData(force) {
-    const url = '/api/data' + (force ? '?force=' + encodeURIComponent(force) : '');
-    let res;
+  async function load() {
     try {
-      if (force) {
-        if (!getCreds()) return;
-        if (force === 'all' || force === 'pi5') { $('ts-pi5').textContent = 'FETCHING UPLINK...'; $('dash-pi5').style.display = 'none'; }
-        if (force === 'all' || force === 'vms') { $('ts-vms').textContent = 'FETCHING UPLINK...'; $('dash-vms').style.display = 'none'; }
-        res = await authFetch(url, { cache: 'no-store' });
-      } else {
-        res = await fetch(url, { cache: 'no-store' });
-      }
+      const res = await fetch('/api/data', { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      state.data = await res.json();
+      render();
     } catch (err) {
-      res = null;
-      alert('NETWORK ERROR: ' + err.message);
+      if (state.data) toast('Could not reach the dashboard (' + err.message + ')');
+      else $('app').innerHTML = '<div class="loading">Could not load data: ' + esc(err.message) + '</div>';
     }
-    if (res && !res.ok) { alert('API ERROR (' + res.status + ')'); res = null; }
-    if (!res) { if (state.data) render(state.data); return; }
-    render(await res.json());
   }
 
-  async function toggleMute(category) {
-    const res = await authFetch('/api/mute', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ category })
-    });
-    if (!res) return;
-    if (!res.ok) { alert('API ERROR (' + res.status + ')'); return; }
-    await res.json();
-    loadData();  // re-render so alert muted/active state reflects the change
+  async function sync() {
+    if (state.busy) return;
+    state.busy = true; render();
+    try {
+      const res = await authed('/api/data?force=all', { cache: 'no-store' });
+      if (res === 'auth') { state.busy = false; return needAuth(sync); }
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      state.data = await res.json();
+      toast('Refreshed from all machines');
+    } catch (err) { toast('Refresh failed: ' + err.message); }
+    state.busy = false; render();
   }
 
+  async function setMute(cat, muted) {
+    const res = await authed('/api/mute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ category: cat, muted }) });
+    if (res === 'auth') return needAuth(() => setMute(cat, muted));
+    if (!res.ok) { toast('Could not change notifications (HTTP ' + res.status + ')'); return; }
+    const { mutes } = await res.json();
+    state.data._mutes = mutes;
+    state.data._alerts = (state.data._alerts || []).map(a => ({ ...a, muted: !!mutes[a.cat] }));
+    toast((muted ? 'Muted ' : 'Unmuted ') + catName(cat).toLowerCase() + ' alerts');
+  }
+
+  // ---------- events ----------
   document.addEventListener('click', e => {
-    const el = e.target.closest('[data-act]');
-    if (!el) return;
-    const arg = el.dataset.arg;
-    switch (el.dataset.act) {
-      case 'tab':
-        document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t === el));
-        document.querySelectorAll('.pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + arg));
-        break;
-      case 'sync': loadData(arg); break;
-      case 'mute': toggleMute(arg); break;
-      case 'spark':
-        $('ipv6-spark-time').textContent = arg;
-        document.querySelectorAll('.spark-bar').forEach(b => { b.style.opacity = b === el ? '1' : '0.5'; });
-        break;
-      case 'hs':
-        $('handshake-display').textContent = el.dataset.name + ' Handshake: ' + el.dataset.hs;
-        break;
-    }
+    const t = e.target.closest('[data-open],[data-close],[data-mute],[data-mutes],[data-sync]');
+    if (!t) return;
+    if (t.hasAttribute('data-mute')) { const on = t.getAttribute('aria-checked') !== 'true'; t.setAttribute('aria-checked', on); setMute(t.dataset.mute, on); }
+    else if (t.hasAttribute('data-open')) openSel(t.dataset.open);
+    else if (t.hasAttribute('data-close')) closeSheet();
+    else if (t.hasAttribute('data-mutes')) { state.sheet = 'mutes'; render(); }
+    else if (t.hasAttribute('data-sync')) sync();
   });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && (state.sheet || (narrow() && state.sel))) closeSheet();
+    const n = e.target.closest && e.target.closest('g[data-open]');
+    if (n && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openSel(n.dataset.open); }
+  });
+  document.addEventListener('submit', e => {
+    if (e.target.id !== 'auth') return;
+    e.preventDefault();
+    const f = e.target;
+    state.creds = 'Basic ' + btoa(f.u.value + ':' + f.p.value);
+    state.sheet = state.prevSheet || null; state.authErr = '';
+    const next = state.pending; state.pending = null;
+    render();
+    state.triedCreds = true;
+    if (next) next();
+  });
+  let wasNarrow = narrow();
+  window.addEventListener('resize', () => { if (narrow() !== wasNarrow) { wasNarrow = narrow(); if (!wasNarrow && !state.sel) state.sel = 'pi5'; render(); } });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 
-  loadData();
+  state.sel = narrow() ? null : 'pi5';
+  load();
+  setInterval(() => { if (!document.hidden) load(); }, 60000);
+  setInterval(() => { if (!document.hidden && state.data && !state.sheet) render(); }, 30000);
 }

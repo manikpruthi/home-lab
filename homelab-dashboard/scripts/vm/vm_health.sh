@@ -97,7 +97,9 @@ STEAL=$(awk -v st=$((CPU_ST - PREV_ST)) -v t=$((CPU_TOT - PREV_TOT)) 'BEGIN { pr
 # ---------------- BACKGROUND PROBES ----------------
 T=$(mktemp -d /tmp/vm_health.XXXXXX)
 trap 'rm -rf "$T"' EXIT
-(ping -c1 -W2 "$PI_TUNNEL_IP" >/dev/null 2>&1 && echo "REACHABLE" || echo "UNREACHABLE") > "$T/ping" &
+# One ping: state to $T/ping, round-trip ms to $T/ping_ms
+(if R=$(ping -c1 -W2 "$PI_TUNNEL_IP" 2>/dev/null); then echo "REACHABLE"; else echo "UNREACHABLE"; fi > "$T/ping"
+ grep -oP 'time=\K[0-9.]+' <<< "$R" > "$T/ping_ms") &
 
 # ---------------- CACHE PARSING (LIFETIME & DAILY) ----------------
 TEMP_LOG="$CACHE_DIR/temp_hit_rate.log"
@@ -248,6 +250,7 @@ done
 # ---------------- COLLECT BACKGROUND PROBES ----------------
 wait
 PI_PING=$(<"$T/ping")
+PI_MS=$(<"$T/ping_ms")
 STEAL_INT=${STEAL%.*}
 [[ ${STEAL_INT:-0} -ge $STEAL_ALERT_PCT ]] && ALERTS_ARR+=("High CPU Steal Time (${STEAL}%)")
 [[ "$PI_PING" == "UNREACHABLE" ]] && ALERTS_ARR+=("Pi5 Tunnel ($PI_TUNNEL_IP) is DOWN")
@@ -265,14 +268,14 @@ JSON_OUT=$(jq -n \
     --arg disk_info "$DISK_INFO" --arg disk_pct "$DISK_P" --arg oom "$OOM" --arg oom_victims "${OOM_VICTIMS:-none}" \
     --arg steal "${STEAL:-0}" \
     --arg hits "$FINAL_D_HITS" --arg hits_fmt "$HITS_FMT" --arg misses "$FINAL_D_MISSES" --arg misses_fmt "$MISSES_FMT" --arg pct "$D_PCT" \
-    --arg pi_tunnel "$PI_PING" --arg pi_tunnel_ip "$PI_TUNNEL_IP" \
+    --arg pi_tunnel "$PI_PING" --arg pi_tunnel_ip "$PI_TUNNEL_IP" --arg pi_ms "$PI_MS" \
     --argjson services "$SERVICES_JSON" --argjson alerts "$JSON_ALERTS" \
     '{
       hostname: $hostname,
       system: {uptime: $uptime, load: $load, ram_u: $ram_u, ram_t: $ram_t, ram_pct: $ram_pct,
                disk_info: $disk_info, disk_pct: $disk_pct, oom_kills: $oom, oom_victims: $oom_victims, cpu_steal: $steal},
       cache_stats: {hits: $hits, hits_formatted: $hits_fmt, misses: $misses, misses_formatted: $misses_fmt, hit_rate_pct: $pct},
-      network: {pi_tunnel: $pi_tunnel, pi_tunnel_ip: $pi_tunnel_ip},
+      network: {pi_tunnel: $pi_tunnel, pi_tunnel_ip: $pi_tunnel_ip, pi_latency_ms: ($pi_ms | tonumber? // null)},
       services: $services,
       active_alerts: $alerts
     }')

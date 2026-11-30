@@ -95,22 +95,37 @@ refresh_smart() {
     fi
 }
 
+# ping once; write ✓/✗ (or REACHABLE/UNREACHABLE) to $2 and the round-trip ms to $2_ms
+ping_probe() {
+    local host=$1 out=$2 up=$3 down=$4 res
+    if res=$(ping -c1 -W2 "$host" 2>/dev/null); then echo "$up"; else echo "$down"; fi > "$out"
+    grep -oP 'time=\K[0-9.]+' <<< "$res" > "${out}_ms"
+}
+
 ok_or_x dns_ok 127.0.0.1         > "$T/dns4" &
 ok_or_x dns_ok "$DNS6_SERVER"    > "$T/dns6" &
-ok_or_x ping -c1 -W2 1.1.1.1     > "$T/ip4" &
+ping_probe 1.1.1.1 "$T/ip4" "✓" "✗" &
 ok_or_x ip6_ok                   > "$T/ip6" &
 for i in "${!VM_IPS[@]}"; do
-    (ping -c1 -W2 "${VM_IPS[$i]}" >/dev/null 2>&1 && echo "REACHABLE" || echo "UNREACHABLE") > "$T/vm$((i+1))" &
+    ping_probe "${VM_IPS[$i]}" "$T/vm$((i+1))" REACHABLE UNREACHABLE &
 done
 sudo timeout 5 wg show wg1 > "$T/wg" 2>/dev/null &
+# Machine-readable peer table: pubkey, psk, endpoint, allowed-ips, handshake epoch, rx, tx, keepalive
+sudo timeout 5 wg show wg1 dump > "$T/wg1dump" 2>/dev/null &
+sudo timeout 5 wg show wg0 dump > "$T/wg0dump" 2>/dev/null &
 timeout 5 tailscale status --json > "$T/ts" 2>/dev/null &
-(timeout 5 pivpn -c 2>/dev/null | sed -n '/Name/,/:::/p' | grep -vE "Name|:::" | awk '{print $1 " [RX:" $4 " TX:" $5 "]"}' | paste -sd '|' | sed 's/|/ | /g') > "$T/pivpn" &
+(timeout 5 pivpn -c 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | sed -n '/Name/,/:::/p' | grep -vE "Name|:::") > "$T/pivpn_raw" &
 (LC_ALL=C sudo pidstat -d 1 1 2>/dev/null | awk '/^[0-9]/ && !/UID/ {rd=$4; wr=$5; print rd+wr, $8, rd/1024, wr/1024}' | sort -nr | awk 'NR<=3 {printf "%s(R:%.1fM W:%.1fM) ", $2, $3, $4}') > "$T/iotop" &
 # -y skips the since-boot report, so both iowait and MB/s are for the last second.
 (LC_ALL=C iostat -y -c -d -m 1 1 2>/dev/null) > "$T/iostat" &
 get_p "${B_DEV}2" > "$T/b_p" &
 get_p "${W_DEV}1" > "$T/w_p" &
 get_p "${T_DEV}1" > "$T/t_p" &
+# Used and total bytes for the capacity bars (same partitions as get_p)
+get_bytes() { timeout 8 df -B1 --output=used,size "$1" 2>/dev/null | awk 'NR==2 {print $1, $2}'; }
+get_bytes "${B_DEV}2" > "$T/b_bytes" &
+get_bytes "${W_DEV}1" > "$T/w_bytes" &
+get_bytes "${T_DEV}1" > "$T/t_bytes" &
 for D in "boot:$B_DEV" "WD:$W_DEV" "toshiba:$T_DEV"; do refresh_smart "${D%%:*}" "${D##*:}" & done
 if command -v docker >/dev/null 2>&1 && systemctl is-active --quiet docker; then
     (sudo timeout 5 docker ps --filter "health=unhealthy" --format "{{.Names}}" | paste -sd ',' | sed 's/,/, /g') > "$T/d_unhealthy" &
@@ -275,7 +290,8 @@ TS_STAT=$(jq -r '[(.Self.TailscaleIPs[0] // empty), (.Self.HostName // empty)] |
 TS_STATE=${TS_STATE:-OFFLINE}
 [[ "$TS_STATE" != "Running" ]] && TS_STAT="OFFLINE"
 
-PIVPN_CLI=$(<"$T/pivpn")
+# Old one-line summary, kept for older dashboards: "name [RX:.. TX:..] | ..."
+PIVPN_CLI=$(awk '{print $1 " [RX:" $4 " TX:" $5 "]"}' "$T/pivpn_raw" | paste -sd '|' | sed 's/|/ | /g')
 IO_TOP=$(<"$T/iotop"); IO_TOP=${IO_TOP:-none}
 
 IOW=$(awk '/^avg-cpu/ {getline; print $4; exit}' "$T/iostat")
@@ -431,6 +447,63 @@ if [[ "$1" == "--json" ]]; then
           summary: {issues_count: $issues, smart_issues: $smart_issues, active_alerts: $alerts,
                     service_info: $svc_info, zombie_details: $zombie_details}
         }')
+    # ---- Structured fields for the hub dashboard (additive; the string fields above stay) ----
+    NOW_S=$(date +%s)
+    num_or_null() { [[ "$1" =~ ^[0-9]+(\.[0-9]+)?$ ]] && echo "$1" || echo null; }
+
+    # One tunnel per VM: ping from here plus the wg1 peer row (handshake epoch, rx/tx bytes, endpoint)
+    TUN_TSV=""
+    for i in "${!VM_IPS[@]}"; do
+        n=$((i+1)); ip=${VM_IPS[$i]}
+        row=$(awk -F'\t' -v ip="$ip/32" 'NF>=8 && index($4, ip) {print $3 "\t" $5 "\t" $6 "\t" $7; exit}' "$T/wg1dump")
+        IFS=$'\t' read -r ep hs rx tx <<< "$row"
+        TUN_TSV+="VM$n"$'\t'"$ip"$'\t'"$(<"$T/vm$n")"$'\t'"$(<"$T/vm${n}_ms")"$'\t'"${hs:-0}"$'\t'"${rx:-0}"$'\t'"${tx:-0}"$'\t'"${ep:-}"$'\n'
+    done
+    TUNNELS_JSON=$(printf '%s' "$TUN_TSV" | jq -R -s -c --argjson now "$NOW_S" 'split("\n") | map(select(length>0) | split("\t") | {
+        name: .[0], ip: .[1], ping: .[2], latency_ms: (.[3] | tonumber? // null),
+        handshake_age_s: ((.[4] | tonumber) as $h | if $h > 0 then $now - $h else null end),
+        rx_bytes: (.[5] | tonumber), tx_bytes: (.[6] | tonumber), endpoint: (if .[7] == "" or .[7] == "(none)" then null else .[7] end)})')
+
+    # PiVPN clients; "online" = WireGuard handshake on wg0 in the last 3 minutes
+    VPN_TSV=""
+    while read -r name _remote virt rx tx last; do
+        [[ -z "$name" ]] && continue
+        vip=${virt%%,*}
+        hs=$(awk -F'\t' -v ip="$vip/32" 'NF>=8 && index($4, ip) {print $5; exit}' "$T/wg0dump")
+        VPN_TSV+="$name"$'\t'"$vip"$'\t'"$rx"$'\t'"$tx"$'\t'"$last"$'\t'"${hs:-0}"$'\n'
+    done < "$T/pivpn_raw"
+    VPN_JSON=$(printf '%s' "$VPN_TSV" | jq -R -s -c --argjson now "$NOW_S" 'split("\n") | map(select(length>0) | split("\t") | {
+        name: .[0], ip: .[1], rx: .[2], tx: .[3], last_seen: (if .[4] == "(not yet)" then null else .[4] end),
+        online: ((.[5] | tonumber) as $h | $h > 0 and ($now - $h) < 180)})')
+
+    TS_PEERS=$(jq -c '{total: ((.Peer // {}) | length), online: ([(.Peer // {})[] | select(.Online)] | length)}' "$T/ts" 2>/dev/null)
+    TRAFFIC=$(vnstat --oneline 2>/dev/null | awk -F';' '{printf "{\"today\":{\"rx\":\"%s\",\"tx\":\"%s\"},\"month\":{\"rx\":\"%s\",\"tx\":\"%s\"}}", $4, $5, $9, $10}')
+
+    disk_json() {  # id label pct bytes-file io-string usb-string smart-prefix
+        local used size rd wr spd drv smart
+        read -r used size < "$4" 2>/dev/null
+        read -r rd wr <<< "$(awk '{print $1, $4}' <<< "$5")"
+        spd=$(grep -oP '^[0-9]+(?=M)' <<< "$6"); drv=$(grep -oP '\[\K[^]]+' <<< "$6")
+        smart=$(grep -oP "(^| )$7:\K[^ ]+" <<< "$SMART_LOG" | paste -sd ',')
+        jq -n -c --arg id "$1" --arg lbl "$2" --arg pct "$3" --arg used "$used" --arg size "$size" \
+            --arg rd "$rd" --arg wr "$wr" --arg spd "$spd" --arg drv "$drv" --arg usb "$6" --arg smart "$smart" \
+            '{id: $id, "label": $lbl, pct: ($pct | tonumber? // null), used_bytes: ($used | tonumber? // null), size_bytes: ($size | tonumber? // null),
+              read_mbs: ($rd | tonumber? // null), write_mbs: ($wr | tonumber? // null),
+              usb_mbps: ($spd | tonumber? // null), usb_driver: (if $drv == "" then null else $drv end), online: ($usb != "OFFLINE"),
+              smart: (if $smart == "" then "ok" else $smart end)}'
+    }
+    DISKS_JSON=$(jq -s -c . <(disk_json boot "Boot SSD" "$B_P" "$T/b_bytes" "$B_IO" "$B_USB" boot) \
+                           <(disk_json wd "WD HDD" "$W_P" "$T/w_bytes" "$W_IO" "$W_USB" WD) \
+                           <(disk_json toshiba "Toshiba HDD" "$T_P" "$T/t_bytes" "$T_IO" "$T_USB" toshiba))
+
+    EXTRA=$(jq -n -c --argjson tunnels "${TUNNELS_JSON:-[]}" --argjson vpn "${VPN_JSON:-[]}" \
+        --argjson ts "${TS_PEERS:-null}" --argjson traffic "${TRAFFIC:-null}" --argjson disks "${DISKS_JSON:-[]}" \
+        --arg inet_ms "$(<"$T/ip4_ms")" \
+        '{network: {tunnels: $tunnels, pivpn_clients: $vpn, tailscale_peers: $ts, traffic_detail: $traffic,
+                    internet_latency_ms: ($inet_ms | tonumber? // null)},
+          storage: {disks: $disks}}')
+    JSON_OUT=$(jq -c --argjson x "$EXTRA" '. * $x' <<< "$JSON_OUT")
+
     echo "$JSON_OUT" | tee -a "$LOG_FILE"
     exit 0
 fi

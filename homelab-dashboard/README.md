@@ -1,43 +1,65 @@
 # HomeLab Dashboard
 
 A single-file [Cloudflare Worker](https://workers.dev/) + [D1](https://developers.cloudflare.com/d1/)
-that polls a Raspberry Pi and four Oracle Cloud VMs, stores the merged snapshot, and renders a two-tab
-status board — compute, storage, network, tunnels, services, and a 24-hour IPv6 sparkline.
+that polls a Raspberry Pi and four Oracle Cloud VMs and draws them as one network map: the Pi in the
+middle, a line to every VM, drive, VPN and the internet, with each line showing whether that link works.
+Built for a phone first.
+
+<p>
+  <img src="docs/screenshots/mobile-hub.jpg" alt="Phone: hub map with a broken VM2 tunnel and a nearly full WD drive" width="260">
+  <img src="docs/screenshots/mobile-vm-detail.jpg" alt="Phone: VM2 detail sheet showing which direction of the tunnel failed" width="260">
+</p>
+<img src="docs/screenshots/desktop.jpg" alt="Laptop: hub map with the detail panel on the right" width="760">
 
 It is the read side of a small NOC: each node runs a bash health script that emits JSON, the Worker
 aggregates them at the edge, and Slack gets the alerts.
 
 ## Features
 
-- **Two tabs** — Pi5 server and the four Oracle VMs, each rendered as a grid of cards.
-- **Severity-aware cards** — a card's border turns red when anything inside it crosses a threshold
-  (RAM ≥ 85 %, disk ≥ 90 %, OOM kills, > 5 zombies, *current* throttling, a down tunnel, a failed
-  DNS/IP check, a read-only root, an `ERR` volume read). Throttle bits that only occurred earlier since
-  boot show amber, not red.
-- **Trend tails** — the last five temperature / RAM / CPU-steal samples are kept and rendered inline
-  with a colour hint against the recent average.
-- **24-hour IPv6 sparkline** — one bar per check (288 at the monitor's `*/5` cadence) from the
-  `ipv6_data` row that the companion `uptime-monitor` Worker writes into the same database, cut to the
-  last 24 hours by timestamp. The row shows `UP`/`DOWN` with the time the state began, or `STALE` when
-  the monitor hasn't checked for 15 minutes.
-- **IPv6 in Global Alerts** — a confirmed IPv6 outage, or a stale monitor, adds a `network` alert to
-  the Global Alerts card and turns the status dot red. It is page-only: the uptime-monitor sends its own
-  Slack alerts, so the dashboard never posts a duplicate.
-- **Stale-while-revalidate** — `/api/data` always answers from the cached snapshot; when any host's
-  last poll is older than 20 minutes it kicks off a background refresh (`ctx.waitUntil`), deduplicated
-  per isolate so concurrent viewers don't stampede the hosts.
-- **Honest staleness** — each host keeps `fetched_at` (last success) and `attempted_at` (last try). An
-  unreachable host shows `OFFLINE (last ok …)` and contributes a single *Host unreachable* alert instead
-  of its stale cached alerts.
-- **Per-category mute** — each alert is assigned exactly one category (global, network, storage,
-  services, compute) by word-boundary rules. Muted alerts are kept off Slack and shown dimmed with 🔕 in
-  the Global Alerts card. Persisted in D1 so the setting is shared across devices. `uptime-monitor`
-  reads the same `mute_prefs` row: muting `network` also silences its IPv6 Slack alerts.
-- **Change-based Slack** — only the cron run posts. It sends new and resolved alerts, then a reminder of
+- **Hub map** — the Pi 5 sits in the centre with a memory ring; ten spokes run to the Internet, PiVPN,
+  VM1–VM4, Tailscale and the three USB drives. A working link is grey with moving dots, a broken one is a
+  red dashed line with a ✕, an offline host is a grey dashed line. Drive spokes get thicker and their
+  dots faster with live read/write throughput.
+- **Tap for details** — every node opens a detail sheet (a bottom sheet on phones, a side panel on
+  laptops): stat tiles with trend lines, grouped lists, and the alerts that belong to that node.
+- **Both directions of every tunnel** — the VM sheet draws Pi → VM (WireGuard handshake age and ping
+  latency) and VM → Pi (the VM's own ping and latency) separately, so you can tell which side broke.
+  The tunnel's average throughput since the previous poll comes from the WireGuard byte counters.
+- **Drives** — capacity bar with used/free bytes and the 90 % alert line, live read/write MB/s, USB link
+  speed and driver (`uas` vs `usb-storage`), SMART status.
+- **Internet** — IPv4, IPv6 and DNS checks, latency to 1.1.1.1, the 24-hour IPv6 history from
+  `uptime-monitor`, and today's / this month's traffic from vnstat.
+- **PiVPN and Tailscale** — each PiVPN client with online state (handshake in the last 3 minutes), last
+  seen and data used; Tailscale state and peers online.
+- **Notifications** — the bell opens one switch per alert category (machine unreachable, compute,
+  storage, network, services). Every alert in a detail sheet also has a switch for its category. Muting
+  stops Slack messages for that category; the alerts stay visible on the page, greyed out. The setting is
+  stored in D1 and shared by every device, and `uptime-monitor` reads the same row, so muting *network*
+  also silences its IPv6 Slack alerts.
+- **Refresh now** — polls every host immediately (admin sign-in). The page also reloads the cached
+  snapshot every minute while it is open.
+- **Change-based Slack** — only the cron run posts: new and resolved alerts, then a reminder of
   still-active alerts every 6 hours. Numbers are ignored when comparing, so `RAM (86%)` → `RAM (87%)` is
   not a new alert. "ARM instance grabbed" is notified once and never re-reminded.
+- **Stale-while-revalidate** — `/api/data` answers from the cached snapshot and starts a background
+  refresh when any host's last poll is older than 20 minutes. An unreachable host shows as offline with
+  the time of its last good data, and contributes one *Host unreachable* alert instead of stale ones.
+- **Works with older scripts** — the page prefers the structured fields added to the health scripts but
+  falls back to the original string fields, so it renders before the hosts are updated.
 - **Escaped rendering** — every value from the health scripts is HTML-escaped; interaction uses event
-  delegation with `data-*` attributes instead of inline `onclick` strings.
+  delegation with `data-*` attributes.
+
+## Usage
+
+| Action | What happens |
+|---|---|
+| Tap a node on the map | Opens its detail sheet |
+| Tap an alert chip | Opens the node the alert belongs to |
+| Bell (top right) | Notification switches per category; the badge counts muted categories |
+| Switch inside an alert card | Mutes / unmutes that alert's category |
+| Refresh (top right) | Polls all hosts now; asks for the admin user and password once per tab |
+| Tap the IPv6 strip | Opens the Internet sheet |
+| Esc, ✕, or tap outside (phone) | Closes the sheet |
 
 ## Architecture
 
@@ -81,6 +103,7 @@ everything back in one D1 batch.
 ```text
 homelab-dashboard/
 ├── worker.js            # The entire Worker: poller, aggregation, HTML UI, API
+├── docs/screenshots/    # README images
 ├── schema.sql           # One-time D1 bootstrap (store table)
 ├── wrangler.toml        # Worker name, cron, D1 binding (only needed if you deploy with wrangler)
 ├── package.json         # npm scripts (dev / deploy / db:init)
@@ -162,12 +185,12 @@ npm run dev
 | `VM1_URL` … `VM4_URL` | yes | The four Oracle VM health endpoints. A host whose URL is unset is skipped |
 | `WORKER_SECRET` | no | Sent as `x-worker-secret` to every health endpoint; blank omits the header |
 | `SLACK_WEBHOOK` | no | Incoming webhook; blank disables alerting |
-| `DASHBOARD_TITLE` | no | Page title and header text; defaults to `HomeLab Dashboard` |
+| `DASHBOARD_TITLE` | no | Browser tab title; defaults to `HomeLab` |
 | D1 binding `HEALTH_DB` | yes | Must point at the database shared with `uptime-monitor` |
 
 Cron cadence is `*/15 * * * *`. The UI also refreshes opportunistically: `/api/data` starts a background
-poll whenever any host's last attempt is older than 20 minutes. Admin credentials typed into the page
-are kept in memory for that tab only and dropped on a 401.
+poll whenever any host's last attempt is older than 20 minutes. Admin credentials typed into the page's
+sign-in sheet are kept in memory for that tab only and dropped on a 401.
 
 ## Health script contract
 
@@ -177,7 +200,7 @@ journal lines and process names can't produce invalid JSON. Fields the UI reads 
 
 | Field | Source | Used for |
 |---|---|---|
-| `network.dns4` / `dns6` / `ipv4` / `ipv6` | Pi | `✓` / `✗`; any `✗` turns the network card red |
+| `network.dns4` / `dns6` / `ipv4` / `ipv6` | Pi | `✓` / `✗`; any `✗` turns the Internet node red |
 | `network.oci_vmN` | Pi | `VMn [REACHABLE\|UNREACHABLE] HS: <handshake>` |
 | `network.tailscale_state` | Pi | Tailscale `BackendState`; anything but `Running` is an error |
 | `system.throttle` / `throttle_desc` | Pi | Raw `get_throttled`; bits 0–3 (now) are red, bits 16–19 (since boot) amber |
@@ -187,15 +210,25 @@ journal lines and process names can't produce invalid JSON. Fields the UI reads 
 | `system.cpu_steal` | VM | Average steal since the previous poll (`/proc/stat` delta) |
 | `network.pi_tunnel_ip` | VM | Shown next to the Pi5 tunnel row |
 | `services.arm-grabber.grabbed` | VM | `yes` once the success log exists, whether or not the grabber is still running |
+| `network.tunnels[]` | Pi | Per VM: `ping`, `latency_ms`, `handshake_age_s`, `rx_bytes` / `tx_bytes` (from `wg show wg1 dump`), `endpoint` |
+| `network.pivpn_clients[]` | Pi | `name`, `ip`, `rx`, `tx`, `last_seen`, `online` (wg0 handshake in the last 3 min) |
+| `network.tailscale_peers` | Pi | `{ total, online }` from `tailscale status --json` |
+| `network.traffic_detail` | Pi | vnstat `{ today: {rx, tx}, month: {rx, tx} }` |
+| `network.internet_latency_ms` | Pi | Ping to 1.1.1.1 |
+| `storage.disks[]` | Pi | `id`, `label`, `pct`, `used_bytes`, `size_bytes`, `read_mbs`, `write_mbs`, `usb_mbps`, `usb_driver`, `online`, `smart` |
+| `network.pi_latency_ms` | VM | Ping to the Pi over the tunnel |
+
+The structured fields are additive: every older string field (`oci_vmN`, `pivpn`, `traffic`,
+`io_speeds`, `*_pct`, `usb_*`) is still emitted unchanged.
 
 ## API reference
 
 | Method & path | Auth | Description |
 |---|---|---|
 | `GET /` | — | Dashboard HTML (no-store) |
-| `GET /api/data` | — | Cached snapshot + `ipv6_monitor` (`state`, `since`, `last_check`, `stale`, last 24 h of `history`) + `_mutes` + `_alerts` (categorised, with `muted` flag; includes the IPv6 alert); refreshes in the background if stale |
+| `GET /api/data` | — | Cached snapshot (the Pi entry also carries `_tunnel_rates`: bytes/s per tunnel since the previous poll) + `ipv6_monitor` (`state`, `since`, `last_check`, `stale`, last 24 h of `history`) + `_mutes` + `_alerts` (categorised, with `muted` flag; includes the IPv6 alert); refreshes in the background if stale |
 | `GET /api/data?force=all\|pi5\|vms` | admin | Forces a live poll for that target set (no Slack); any other value is a 400 |
-| `POST /api/mute` | admin | Toggles a category mute; body `{ "category": "global\|compute\|storage\|network\|services" }`; unknown category is a 400 |
+| `POST /api/mute` | admin | Body `{ "category": "global\|compute\|storage\|network\|services", "muted": true\|false }` sets the mute; without `muted` it toggles. Unknown category or a non-boolean `muted` is a 400 |
 
 ## Security notes
 
