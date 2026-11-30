@@ -6,23 +6,29 @@ middle, a line to every VM, drive, VPN and the internet, with each line showing 
 Built for a phone first.
 
 <p>
-  <img src="docs/screenshots/mobile-hub.jpg" alt="Phone: hub map with a broken VM2 tunnel and a nearly full WD drive" width="260">
+  <img src="docs/screenshots/mobile-hub.jpg" alt="Phone: hub map with a broken VM2 tunnel, a nearly full WD drive, two Jellyfin streams and PiVPN and Tailscale online but idle" width="260">
   <img src="docs/screenshots/mobile-vm-detail.jpg" alt="Phone: VM2 details screen showing which direction of the tunnel failed" width="260">
 </p>
 <p>
   <img src="docs/screenshots/mobile-services.jpg" alt="Phone: services map with each Oracle VM in its own box, films streaming from WD and Toshiba through Jellyfin to VM4 and home, and a download into the boot SSD" width="260">
   <img src="docs/screenshots/mobile-jellyfin.jpg" alt="Phone: Jellyfin screen with viewers, the overall cache hit rate across VM3 and VM4, and each stream from drive to way out" width="260">
 </p>
-<img src="docs/screenshots/desktop.jpg" alt="Laptop: hub map with the WD drive's details in the right-hand column" width="760">
+<img src="docs/screenshots/desktop.jpg" alt="Laptop: hub map with Jellyfin's details in the right-hand column" width="760">
 
 It is the read side of a small NOC: each node runs a bash health script that emits JSON, the Worker
 aggregates them at the edge, and Slack gets the alerts.
 
 ## Features
 
-- **Hub map** — the Pi 5 sits in the centre with a memory ring; ten spokes run to the Internet, PiVPN,
-  VM1–VM4, Tailscale and the three USB drives. A working link is green, a broken one is a red dashed line
-  with a ✕, an offline host is a grey dashed line.
+- **Hub map** — the Pi 5 sits in the centre with a memory ring; eleven spokes run clockwise from the top
+  to the Internet, PiVPN, VM1–VM4, Jellyfin, the three USB drives and Tailscale. The boxes are spaced by
+  the room they need rather than by angle (side by side at the top and bottom, stacked down the sides), and
+  a box widens to fit its value. A working link is green, a broken one is a red dashed line with a ✕, an
+  offline host is a grey dashed line. Jellyfin's spoke carries the streams playing now (their media
+  bitrate) into the Pi, so a stream shows there and on the way out (a VM tunnel, the internet or a VPN);
+  its box reads "N watching", "idle" or "down" and opens the same Jellyfin screen as the services map.
+  PiVPN and Tailscale read "1/4 online, idle" when a device is connected but no data is moving, since
+  online alone draws no dots.
 - **Services map** — a second map (the *Network / Services* switch above the map, remembered per
   device), laid out so no two links cross. The ways in run along the top: home & VPN, Cloudflare Tunnel,
   and each Oracle VM as its own box in one frame. Below them sit Pi-hole (with its DNS link from home) and
@@ -46,8 +52,9 @@ aggregates them at the edge, and Slack gets the alerts.
   uploads, streams to a VM). More and faster dots mean a higher rate. Rates are averages since the previous
   poll, from cumulative byte counters (`/proc/diskstats`, interface and WireGuard counters), with a floor
   just above the idle background below which a link counts as quiet: internet 1 KB/s, tunnels and VPNs
-  200 B/s (WireGuard keepalives and the health pings come to about 80 B/s per tunnel), drives 1 MB/s (the
-  boot SSD idles around 0.5 MB/s of reads from the OS and containers). One slow dot is a trickle. The
+  200 B/s (WireGuard keepalives and the health pings come to about 80 B/s per tunnel), Jellyfin streams
+  50 KB/s, drives 1 MB/s (the boot SSD idles around 0.5 MB/s of reads from the OS and containers). One slow
+  dot is a trickle. The
   1-second `iostat` sample is no longer used for the map: it was taken while the health script itself
   was reading from the boot SSD, which made that drive look busy all the time.
 - **Details** — every node opens its details. On a phone they slide in as their own screen with a
@@ -73,7 +80,7 @@ aggregates them at the edge, and Slack gets the alerts.
 - **Internet** — IPv4, IPv6 and DNS checks, latency to 1.1.1.1, the 24-hour IPv6 history from
   `uptime-monitor`, and today's / this month's traffic from vnstat.
 - **PiVPN and Tailscale** — each PiVPN client with online state (handshake in the last 3 minutes), last
-  seen and data used; Tailscale state and peers online.
+  seen and data used; Tailscale state, peers online, and "idle" when they are online but sending nothing.
 - **Notifications** — the bell opens one switch per alert category (machine unreachable, compute,
   storage, network, services). Every alert in a details screen also has a switch for its category. Muting
   stops Slack messages for that category; the alerts stay on the page in amber, and the headline reads

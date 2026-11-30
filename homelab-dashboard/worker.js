@@ -612,7 +612,8 @@ function clientMain() {
   // real use shows. One slow dot is a trickle; more and faster dots mean more data (packets()).
   // Drives: the OS and containers keep the boot SSD reading ~0.5 MB/s on average, so the floor
   // sits above that; a normal 1080p stream from a hard drive is well over 1 MB/s.
-  const BUSY = { disk: 1e6, tunnel: 200, wan: 1e3, vpn: 200, ts: 200 };
+  // Streams: 50 KB/s, well under any video bitrate, so every playing stream shows.
+  const BUSY = { disk: 1e6, tunnel: 200, wan: 1e3, vpn: 200, ts: 200, stream: 50e3 };
 
   const CATS = [
     ['global', 'Machine unreachable', 'A host stopped answering the dashboard'],
@@ -757,6 +758,12 @@ function clientMain() {
     return 'pi5';
   }
 
+  // Jellyfin streams that are playing (not paused), at their media bitrate in bytes/s.
+  const playingOf = m => (m.apps?.jellyfin?.sessions || []).filter(s => !s.paused);
+  const sbps = s => (s.bitrate_bps || 8e6) / 8;   // unknown bitrate: count it as 1 MB/s so it still shows
+  const streamSum = xs => xs.reduce((t, s) => t + sbps(s), 0);
+  const stoppedIn = (m, name) => { const c = m.containers.find(x => x.name === name); return !!c && c.state !== 'running'; };
+
   // ---------- hub nodes ----------
   // fin = bytes/s flowing towards the Pi, fout = away from it; link = state of the line itself.
   function nodes(m) {
@@ -768,11 +775,16 @@ function clientMain() {
     };
     const vpnOn = m.vpn.filter(c => c.online).length;
     const tsP = m.ts.peers, tsRun = !m.ts.state || m.ts.state === 'Running';
+    // "online" only means a device can reach the Pi; ", idle" says so when no data is moving (no dots).
+    const online = (on, total, r, busy) => on + '/' + total + ' online' + (on && r.rx != null && Math.max(r.rx || 0, r.tx || 0) < busy ? ', idle' : '');
+    const jf = m.apps?.jellyfin, playing = playingOf(m), jfDown = jf && (!jf.up || stoppedIn(m, 'jellyfin'));
     const netBad = !m.net.ip4 || !m.net.dns4 || !m.net.dns6 || (m.net.mon && (m.net.mon.stale || (m.net.mon.history?.length && m.net.mon.state !== 'up')));
+    // Clockwise from the top: the ways in, the VMs down the right, Jellyfin at the bottom between
+    // its relays and its drives, the drives up the left, Tailscale back at the top.
     const list = [
       { id: 'net', name: 'Internet', val: m.net.ms != null ? m.net.ms.toFixed(0) + ' ms' : (m.net.ip4 && m.net.ip6 ? 'v4 ✓ v6 ✓' : 'check'), st: status('net', netBad),
         link: m.net.ip4 ? 'ok' : 'bad', fin: m.net.down, fout: m.net.up, busy: BUSY.wan },
-      { id: 'vpn', name: 'PiVPN', val: m.vpn.length ? vpnOn + '/' + m.vpn.length + ' online' : 'no clients', st: status('vpn'),
+      { id: 'vpn', name: 'PiVPN', val: m.vpn.length ? online(vpnOn, m.vpn.length, m.vpnRate, BUSY.vpn) : 'no clients', st: status('vpn'),
         link: 'ok', fin: m.vpnRate.rx, fout: m.vpnRate.tx, busy: BUSY.vpn },
       ...m.vms.map((v, i) => {
         const t = m.tunnels[i];
@@ -780,16 +792,35 @@ function clientMain() {
         return { id: v.id, name: v.name, val: !v.online ? 'offline' : link === 'bad' ? 'tunnel down' : 'RAM ' + v.ram + '%', valCls: lvl(v.ram, 75, 85),
           st: !v.online ? 'off' : status(v.id, link === 'bad'), link, fin: t.rate?.rx_bps, fout: t.rate?.tx_bps, busy: BUSY.tunnel };
       }),
-      { id: 'ts', name: 'Tailscale', val: !tsRun ? (m.ts.state || 'offline').toLowerCase() : tsP ? tsP.online + '/' + tsP.total + ' peers' : 'running',
-        st: status('ts', !tsRun), link: tsRun ? 'ok' : 'bad', fin: m.ts.rx, fout: m.ts.tx, busy: BUSY.ts },
+      // Jellyfin runs on the Pi; its dots are the streams playing now, flowing into the Pi and out
+      // along the viewer's way in (a VM tunnel, the internet or a VPN).
+      ...(jf ? [{ id: 'svc:jellyfin', name: 'Jellyfin', val: jfDown ? 'down' : playing.length ? playing.length + ' watching' : 'idle',
+        st: status('svc:jellyfin', jfDown), link: jfDown ? 'bad' : 'ok', fin: jfDown ? 0 : streamSum(playing), fout: 0, busy: BUSY.stream }] : []),
       ...m.disks.slice().reverse().map(dk => ({ id: 'disk:' + dk.id, name: dk.label.replace(' HDD', ''),
         val: !dk.online ? 'offline' : dk.pct == null ? 'error' : dk.pct + '%' + (dk.temp_c != null ? ' · ' + dk.temp_c + '°' : ' full'),
         valCls: lvl(dk.pct, 80, 90) || lvl(dk.temp_c, 50, 55), st: status('disk:' + dk.id, !dk.online), link: dk.online ? 'ok' : 'bad',
         fin: dk.rd, fout: dk.wr, busy: BUSY.disk })),
+      { id: 'ts', name: 'Tailscale', val: !tsRun ? (m.ts.state || 'offline').toLowerCase() : tsP ? online(tsP.online, tsP.total, m.ts, BUSY.ts) : 'running',
+        st: status('ts', !tsRun), link: tsRun ? 'ok' : 'bad', fin: m.ts.rx, fout: m.ts.tx, busy: BUSY.ts },
     ];
-    const N = list.length, CX = 210, CY = 215, RX = 160, RY = 175;
-    list.forEach((n, i) => { const a = (-90 + i * 360 / N) * Math.PI / 180; n.x = CX + RX * Math.cos(a); n.y = CY + RY * Math.sin(a); });
+    const pos = ring(list.length);
+    // Boxes grow to fit their value (11 px mono is ~6.6 px a character).
+    list.forEach((n, i) => { [n.x, n.y] = pos[i]; n.w = Math.max(88, Math.round(String(n.val).length * 6.7 + 20)); });
     return list;
+  }
+
+  // Spread the boxes round the Pi evenly by the room they need rather than by angle: near the top
+  // and bottom they sit side by side (a box width apart), down the sides they stack (a box height
+  // apart), so 11 boxes fit where equal angles would overlap them at the top and bottom.
+  const ringCache = {};
+  function ring(N) {
+    if (ringCache[N]) return ringCache[N];
+    const CX = 210, CY = 215, RX = 160, RY = 175, BW = 94, BH = 48, S = 720, pts = [], cum = [0];
+    for (let i = 0; i <= S; i++) { const a = -Math.PI / 2 + i * 2 * Math.PI / S; pts.push([CX + RX * Math.cos(a), CY + RY * Math.sin(a)]); }
+    for (let i = 1; i <= S; i++) cum.push(cum[i - 1] + Math.max(Math.abs(pts[i][0] - pts[i - 1][0]) / BW, Math.abs(pts[i][1] - pts[i - 1][1]) / BH));
+    const out = []; let j = 0;
+    for (let k = 0; k < N; k++) { const t = k * cum[S] / N; while (cum[j] < t) j++; out.push(pts[j]); }
+    return (ringCache[N] = out);
   }
 
   const stroke = s => s === 'bad' ? COL.bad : s === 'warn' ? COL.warn : s === 'off' ? COL.off : COL.edge;
@@ -808,7 +839,7 @@ function clientMain() {
   }
 
   function spoke(n) {
-    const CX = 210, CY = 215, NW = 88, NH = 42;
+    const CX = 210, CY = 215, NW = n.w || 88, NH = 42;
     const dx = n.x - CX, dy = n.y - CY, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
     const x1 = CX + ux * 58, y1 = CY + uy * 58;
     const k = Math.min((NW / 2 + 3) / Math.abs(ux || 1e-6), (NH / 2 + 3) / Math.abs(uy || 1e-6));
@@ -870,18 +901,16 @@ function clientMain() {
   };
   const VM_GRID = { x: 262, dx: 88, y: 46, dy: 46, w: 84, h: 38 };
   // Floors for moving dots on this map: streams and downloads in bytes/s, DNS in queries/s.
-  const SVC_BUSY = { stream: 50e3, dl: 20e3, dns: 0.2 };
+  const SVC_BUSY = { stream: BUSY.stream, dl: 20e3, dns: 0.2 };
 
   // Nodes, links and their rates. Stream rates come from Jellyfin's sessions (media bitrate),
   // so a link lights up exactly along the chain a viewer is using: drive → Jellyfin → way out.
   function svcGraph(m, hubNs) {
     const A = m.apps || {}, jf = A.jellyfin, ar = A.aria2, son = A.sonarr, rad = A.radarr, seerr = A.jellyseerr, ph = A.pihole, cf = A.cloudflared;
-    const playing = (jf?.sessions || []).filter(s => !s.paused);
-    const sbps = s => (s.bitrate_bps || 8e6) / 8;   // unknown bitrate: count it as 1 MB/s so it still shows
-    const sum = xs => xs.reduce((t, s) => t + sbps(s), 0);
+    const playing = playingOf(m), sum = streamSum;
     const via = v => sum(playing.filter(s => s.via === v)), viaVm = name => sum(playing.filter(s => s.vm === name));
     const fromDrive = d => sum(playing.filter(s => s.drive === d));
-    const stopped = name => { const c = m.containers.find(x => x.name === name); return !!c && c.state !== 'running'; };
+    const stopped = name => stoppedIn(m, name);
     const alertSt = id => { const al = m.alerts.filter(a => alertNode(a, m) === id); return al.some(a => !a.muted) ? 'bad' : al.length ? 'warn' : null; };
     const node = (id, name, val, down, warn) => ({ id, name, val, down: !!down, st: down ? 'bad' : alertSt(id) || (warn ? 'warn' : 'ok'),
       x: SVC_POS[id][0], y: SVC_POS[id][1], w: SVC_POS[id][2], h: 46 });
@@ -1199,10 +1228,11 @@ function clientMain() {
   function tsSheet(m) {
     const t = m.ts, run = t.state === 'Running', p = t.peers;
     const [ip, host] = String(t.self || '').split(' ');
+    const idle = t.rx != null && Math.max(t.rx || 0, t.tx || 0) < BUSY.ts;
     return head('Mesh VPN', 'Tailscale', run ? 'Running' : (t.state || 'Offline'), run ? 'ok' : 'bad') + alertsFor('ts', m) +
       stats([
         stat('State', run ? 'up' : 'down', '', t.state || '', run ? 'good' : 'bad'),
-        stat('Peers online', p ? p.online : '—', p ? 'of ' + p.total : '', p && !p.online ? 'none right now' : ''),
+        stat('Peers online', p ? p.online : '—', p ? 'of ' + p.total : '', p && !p.online ? 'none right now' : p && idle ? 'idle, no data moving' : ''),
       ]) +
       list([row('This device', host || '—'), row('Tailscale address', ip && ip !== 'OFFLINE' ? ip : '—', 'dim'),
         t.rx != null ? row('Traffic', fmtRate((t.rx || 0) + (t.tx || 0)), '', windowNote(m)) : '']);
@@ -1471,9 +1501,12 @@ function clientMain() {
   // The password lives only as long as the thing it was asked for: one refresh, or one visit to Notifications.
   function forget(nextSel) { if (nextSel !== 'notifications') state.creds = null; }
 
+  // Items only on the services map switch to it; Jellyfin is on both maps, so it opens on either.
+  const svcOnly = id => !!id && id.startsWith('svc:') && id !== 'svc:jellyfin';
+
   function go(id) {
     forget(id);
-    if (id.startsWith('svc:')) setView('svc');
+    if (svcOnly(id)) setView('svc');
     if (id === 'notifications' && state.sel !== 'notifications') state.prevSel = state.sel;
     const url = baseUrl() + '#' + encodeURIComponent(id);
     if (narrow() && !state.sel) { history.pushState(null, '', url); state.pushed = true; }
@@ -1610,7 +1643,7 @@ function clientMain() {
 
   try { state.view = localStorage.getItem('hl-view') === 'svc' ? 'svc' : 'net'; } catch (e) { state.view = 'net'; }
   state.sel = routeId() || (narrow() ? null : 'pi5');
-  if (state.sel && state.sel.startsWith('svc:')) state.view = 'svc';
+  if (svcOnly(state.sel)) state.view = 'svc';
   load();
   setInterval(() => { if (!document.hidden) load(); }, 60000);
   setInterval(() => { if (!document.hidden && state.data && !state.auth) render(); }, 30000);
