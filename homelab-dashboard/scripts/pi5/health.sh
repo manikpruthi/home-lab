@@ -254,6 +254,13 @@ LOAD=$(awk '{print $1,$2,$3}' /proc/loadavg)
 TEMP=$(awk '{printf "%.1f",$1/1000}' /sys/class/thermal/thermal_zone0/temp)
 FAN=$(cat /sys/class/thermal/cooling_device0/cur_state 2>/dev/null)
 THROTTLE=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
+# Pi 5 PMIC: sum volts x amps over every rail = power used by the board itself
+# (USB drives are powered separately and not included). EXT5V_V = supply voltage.
+read -r POWER_W INPUT_V <<< "$(vcgencmd pmic_read_adc 2>/dev/null | awk -F'[ =]+' '
+    { name=$2; val=$NF; sub(/[AV]$/, "", val); rail=name; sub(/_[AV]$/, "", rail) }
+    name ~ /_A$/ { a[rail]=val } name ~ /_V$/ { v[rail]=val }
+    name == "EXT5V_V" { inv=val }
+    END { for (r in a) if (r in v) w += a[r] * v[r]; if (w > 0) printf "%.2f %s", w, inv }')"
 ZOMBIES=$(ps -eo state= | grep -c '^Z')
 ZOMBIE_LIST=$(ps -eo pid,ppid,state,cmd | awk '$3=="Z"' | head -n 5)
 
@@ -290,7 +297,7 @@ TS_STAT=$(jq -r '[(.Self.TailscaleIPs[0] // empty), (.Self.HostName // empty)] |
 TS_STATE=${TS_STATE:-OFFLINE}
 [[ "$TS_STATE" != "Running" ]] && TS_STAT="OFFLINE"
 
-# Old one-line summary, kept for older dashboards: "name [RX:.. TX:..] | ..."
+# One-line summary for the CLI view: "name [RX:.. TX:..] | ..."
 PIVPN_CLI=$(awk '{print $1 " [RX:" $4 " TX:" $5 "]"}' "$T/pivpn_raw" | paste -sd '|' | sed 's/|/ | /g')
 IO_TOP=$(<"$T/iotop"); IO_TOP=${IO_TOP:-none}
 
@@ -407,7 +414,6 @@ ISSUES=${#ALERTS_ARR[@]}
 if [[ "$1" == "--json" ]]; then
     to_json_array() { if [[ $# -gt 0 ]]; then printf '%s\n' "$@" | jq -R . | jq -sc .; else echo '[]'; fi; }
     SERVICES_JSON=$(jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t") | {(.[0]): {status: .[1], health: .[2], last_error: (.[3] // "")}}) | add // {}' "$T/services.tsv")
-    OCI_JSON=$(to_json_array "${VM_LINES[@]}" | jq -c 'to_entries | map({("oci_vm\(.key + 1)"): .value}) | add // {}')
 
     JSON_OUT=$(jq -n \
         --arg uptime "$UP_STR" --arg load "$LOAD" --arg temp "$TEMP" --arg fan "$FAN" \
@@ -421,16 +427,14 @@ if [[ "$1" == "--json" ]]; then
         --arg usb_boot "$B_USB" --arg usb_wd "$W_USB" --arg usb_tosh "$T_USB" \
         --arg filesys "$FILESYS" --arg fd "$FD_COUNT" \
         --arg io_boot "$B_IO" --arg io_wd "$W_IO" --arg io_tosh "$T_IO" \
-        --arg traffic "$NET_DAY" --arg tailscale "$TS_STAT" --arg tailscale_state "$TS_STATE" --arg pivpn "$PIVPN_CLI" \
+        --arg traffic "$NET_DAY" --arg tailscale "$TS_STAT" --arg tailscale_state "$TS_STATE" \
         --arg ipv6_err "${V6_ERR:-none}" --arg vpn_err "${VPN_ERR:-none}" \
-        --argjson oci "$OCI_JSON" \
         --arg dns4 "${DNS4_S:-✗}" --arg dns6 "${DNS6_S:-✗}" --arg ipv4 "${IP4_S:-✗}" --arg ipv6 "${IP6_S:-✗}" \
         --arg d_unhealthy "${D_UNHEALTHY:-none}" --arg d_down "${D_DOWN:-none}" \
         --argjson services "$SERVICES_JSON" \
         --argjson issues "$ISSUES" --argjson smart_issues "$SMART_ISSUES" \
         --argjson alerts "$(to_json_array "${ALERTS_ARR[@]}")" \
         --argjson svc_info "$(to_json_array "${PI_SVC_INFO[@]}")" \
-        --arg zombie_details "${ZOMBIE_LIST:-none}" \
         '{
           system: {uptime: $uptime, load: $load, temp: $temp, fan: $fan, ram_pct: $ram_pct, ram_u: $ram_u, ram_t: $ram_t,
                    iowait: $iowait, crash_msg: $crash_msg, swap: $swap, zombies: $zombies, oom: $oom, oom_victims: $oom_victims,
@@ -439,13 +443,12 @@ if [[ "$1" == "--json" ]]; then
           storage: {boot_pct: $boot_pct, wd_pct: $wd_pct, toshiba_pct: $toshiba_pct, inodes: $inodes, boot_tbw: $boot_tbw,
                     usb_boot: $usb_boot, usb_wd: $usb_wd, usb_tosh: $usb_tosh, filesys: $filesys, fd: $fd},
           io_speeds: {boot: $io_boot, wd: $io_wd, toshiba: $io_tosh},
-          network: ({traffic: $traffic, tailscale: $tailscale, tailscale_state: $tailscale_state, pivpn: $pivpn,
-                    ipv6_err: $ipv6_err, vpn_err: $vpn_err} + $oci
-                    + {dns4: $dns4, dns6: $dns6, ipv4: $ipv4, ipv6: $ipv6}),
+          network: {traffic: $traffic, tailscale: $tailscale, tailscale_state: $tailscale_state,
+                    ipv6_err: $ipv6_err, vpn_err: $vpn_err, dns4: $dns4, dns6: $dns6, ipv4: $ipv4, ipv6: $ipv6},
           docker: {unhealthy: $d_unhealthy, down: $d_down},
           services: $services,
           summary: {issues_count: $issues, smart_issues: $smart_issues, active_alerts: $alerts,
-                    service_info: $svc_info, zombie_details: $zombie_details}
+                    service_info: $svc_info}
         }')
     # ---- Structured fields for the hub dashboard (additive; the string fields above stay) ----
     NOW_S=$(date +%s)
@@ -485,12 +488,13 @@ if [[ "$1" == "--json" ]]; then
         read -r rd wr <<< "$(awk '{print $1, $4}' <<< "$5")"
         spd=$(grep -oP '^[0-9]+(?=M)' <<< "$6"); drv=$(grep -oP '\[\K[^]]+' <<< "$6")
         smart=$(grep -oP "(^| )$7:\K[^ ]+" <<< "$SMART_LOG" | paste -sd ',')
+        temp=$(awk '/Temperature_Celsius/ {print $10; exit} /^Temperature:/ {print $2; exit}' "$SMART_CACHE/$7" 2>/dev/null)
         jq -n -c --arg id "$1" --arg lbl "$2" --arg pct "$3" --arg used "$used" --arg size "$size" \
-            --arg rd "$rd" --arg wr "$wr" --arg spd "$spd" --arg drv "$drv" --arg usb "$6" --arg smart "$smart" \
+            --arg rd "$rd" --arg wr "$wr" --arg spd "$spd" --arg drv "$drv" --arg usb "$6" --arg smart "$smart" --arg temp "$temp" \
             '{id: $id, "label": $lbl, pct: ($pct | tonumber? // null), used_bytes: ($used | tonumber? // null), size_bytes: ($size | tonumber? // null),
               read_mbs: ($rd | tonumber? // null), write_mbs: ($wr | tonumber? // null),
               usb_mbps: ($spd | tonumber? // null), usb_driver: (if $drv == "" then null else $drv end), online: ($usb != "OFFLINE"),
-              smart: (if $smart == "" then "ok" else $smart end)}'
+              smart: (if $smart == "" then "ok" else $smart end), temp_c: ($temp | tonumber? // null)}'
     }
     DISKS_JSON=$(jq -s -c . <(disk_json boot "Boot SSD" "$B_P" "$T/b_bytes" "$B_IO" "$B_USB" boot) \
                            <(disk_json wd "WD HDD" "$W_P" "$T/w_bytes" "$W_IO" "$W_USB" WD) \
@@ -498,10 +502,11 @@ if [[ "$1" == "--json" ]]; then
 
     EXTRA=$(jq -n -c --argjson tunnels "${TUNNELS_JSON:-[]}" --argjson vpn "${VPN_JSON:-[]}" \
         --argjson ts "${TS_PEERS:-null}" --argjson traffic "${TRAFFIC:-null}" --argjson disks "${DISKS_JSON:-[]}" \
-        --arg inet_ms "$(<"$T/ip4_ms")" \
+        --arg inet_ms "$(<"$T/ip4_ms")" --arg power "$POWER_W" --arg input_v "$INPUT_V" \
         '{network: {tunnels: $tunnels, pivpn_clients: $vpn, tailscale_peers: $ts, traffic_detail: $traffic,
                     internet_latency_ms: ($inet_ms | tonumber? // null)},
-          storage: {disks: $disks}}')
+          storage: {disks: $disks},
+          system: {power_w: ($power | tonumber? // null), input_v: ($input_v | tonumber? // null)}}')
     JSON_OUT=$(jq -c --argjson x "$EXTRA" '. * $x' <<< "$JSON_OUT")
 
     echo "$JSON_OUT" | tee -a "$LOG_FILE"

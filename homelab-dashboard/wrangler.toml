@@ -2,6 +2,11 @@
 name = "homelab-dashboard"
 main = "worker.js"
 compatibility_date = "2026-10-01"
+# Template. Copy to wrangler.live.toml (git-ignored), fill in the real values and
+# deploy with `npm run deploy:live`.
+workers_dev = false
+# URLs and title are plain-text vars set in the dashboard; don't delete them on deploy.
+keep_vars = true
 
 # Snapshot every 15 minutes of the Pi5 + four Oracle VMs
 [triggers]

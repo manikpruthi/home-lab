@@ -1,2 +1,7 @@
 # Health script configs (only the .example templates are committed)
 scripts/**/*.env
+wrangler.live.toml
+
+# Local secrets and wrangler state
+.dev.vars
+.wrangler/

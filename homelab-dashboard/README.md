@@ -25,8 +25,11 @@ aggregates them at the edge, and Slack gets the alerts.
 - **Both directions of every tunnel** — the VM sheet draws Pi → VM (WireGuard handshake age and ping
   latency) and VM → Pi (the VM's own ping and latency) separately, so you can tell which side broke.
   The tunnel's average throughput since the previous poll comes from the WireGuard byte counters.
-- **Drives** — capacity bar with used/free bytes and the 90 % alert line, live read/write MB/s, USB link
-  speed and driver (`uas` vs `usb-storage`), SMART status.
+- **Drives** — capacity bar with used/free bytes and the 90 % alert line, live read/write MB/s,
+  temperature from SMART (the boot SSD's USB bridge does not report one), USB link speed and driver
+  (`uas` vs `usb-storage`), SMART status. The hub node shows fill level and temperature.
+- **Pi power** — board power draw in watts (sum of the Pi 5 PMIC rails; the USB drives are powered
+  separately and not included) and the 5 V supply voltage, amber below 4.95 V and red below 4.8 V.
 - **Internet** — IPv4, IPv6 and DNS checks, latency to 1.1.1.1, the 24-hour IPv6 history from
   `uptime-monitor`, and today's / this month's traffic from vnstat.
 - **PiVPN and Tailscale** — each PiVPN client with online state (handshake in the last 3 minutes), last
@@ -105,7 +108,7 @@ homelab-dashboard/
 ├── worker.js            # The entire Worker: poller, aggregation, HTML UI, API
 ├── docs/screenshots/    # README images
 ├── schema.sql           # One-time D1 bootstrap (store table)
-├── wrangler.toml        # Worker name, cron, D1 binding (only needed if you deploy with wrangler)
+├── wrangler.toml        # Template: Worker name, cron, D1 binding (copy to wrangler.live.toml)
 ├── package.json         # npm scripts (dev / deploy / db:init)
 ├── .dev.vars.example    # Template for local secrets (copy to .dev.vars, never commit)
 ├── scripts/
@@ -131,14 +134,39 @@ each script, which is git-ignored; only the `.example` templates are committed. 
 | Pi5 | `~/scripts/health.sh --json` | `~/scripts/env_files/health.env` | `pi-health-api.service` (socat, port 2000) behind a Cloudflare Tunnel |
 | VM1–4 | `~/vm_health.sh --api` | `~/env_files/vm_health.env` | `vm-health-api.service` (socat, port 2000), checks `x-worker-secret` |
 
-Deploying a change: copy the script to the host, keep the config folder untouched, and check the
-output with `jq` (`health.sh --json | jq .`, or pipe a request into `vm_health.sh --api`). Keep the
-config files at mode `600`. Without `WORKER_SECRET` the VM script answers 403 to every request.
+Deploying a change (keep the config folders untouched and at mode `600`):
+
+```bash
+# Pi: back up, copy, check
+ssh pi5 'cp ~/scripts/health.sh ~/scripts/health.sh_backup'
+scp scripts/pi5/health.sh pi5:~/scripts/health.sh
+ssh pi5 '~/scripts/health.sh --json | jq .system'
+
+# VMs: the Pi reaches them over wg1 with ~/scripts/vm_tool.sh
+scp scripts/vm/vm_health.sh pi5:/tmp/vm_health.sh
+ssh pi5 '~/scripts/vm_tool.sh run "cp ~/vm_health.sh ~/vm_health.sh.bak"; ~/scripts/vm_tool.sh send ~/vm_health.sh /tmp/vm_health.sh'
+```
+
+Without `WORKER_SECRET` the VM script answers 403 to every request.
+
+## Deploying with wrangler
+
+The committed `wrangler.toml` is a template with placeholders. The real values live in a git-ignored
+`wrangler.live.toml` (worker name, D1 id, custom domain). Copy the template, fill it in, then:
+
+```bash
+npm run deploy:live        # wrangler deploy -c wrangler.live.toml
+```
+
+Keep `keep_vars = true` in it: the endpoint URLs and title are plain-text variables set in the dashboard,
+and without it a wrangler deploy deletes them. Also set `workers_dev = false` if the Worker is only served
+on a custom domain, or the deploy turns the `*.workers.dev` URL back on. Secrets are never touched by a
+deploy.
 
 ## Deploying without wrangler
 
 `worker.js` has no build step and no hardcoded values, so the committed file is exactly what you paste
-into **Cloudflare Dashboard → Workers & Pages → homelab-dashboard → Edit code**. Before the first paste
+into **Cloudflare Dashboard → Workers & Pages → your Worker → Edit code**. Before the first paste
 of this version, add the variables below under **Settings → Variables and Secrets** (use *Secret* for
 `ADMIN_PASS`, `WORKER_SECRET` and `SLACK_WEBHOOK`), and set **Settings → Triggers → Cron** to
 `*/15 * * * *`. The D1 binding must be named `HEALTH_DB`.
@@ -201,7 +229,6 @@ journal lines and process names can't produce invalid JSON. Fields the UI reads 
 | Field | Source | Used for |
 |---|---|---|
 | `network.dns4` / `dns6` / `ipv4` / `ipv6` | Pi | `✓` / `✗`; any `✗` turns the Internet node red |
-| `network.oci_vmN` | Pi | `VMn [REACHABLE\|UNREACHABLE] HS: <handshake>` |
 | `network.tailscale_state` | Pi | Tailscale `BackendState`; anything but `Running` is an error |
 | `system.throttle` / `throttle_desc` | Pi | Raw `get_throttled`; bits 0–3 (now) are red, bits 16–19 (since boot) amber |
 | `system.iowait`, `io_speeds.*` | Pi | Last-second `iostat -y` sample, not the since-boot average |
@@ -215,11 +242,14 @@ journal lines and process names can't produce invalid JSON. Fields the UI reads 
 | `network.tailscale_peers` | Pi | `{ total, online }` from `tailscale status --json` |
 | `network.traffic_detail` | Pi | vnstat `{ today: {rx, tx}, month: {rx, tx} }` |
 | `network.internet_latency_ms` | Pi | Ping to 1.1.1.1 |
-| `storage.disks[]` | Pi | `id`, `label`, `pct`, `used_bytes`, `size_bytes`, `read_mbs`, `write_mbs`, `usb_mbps`, `usb_driver`, `online`, `smart` |
+| `storage.disks[]` | Pi | `id`, `label`, `pct`, `used_bytes`, `size_bytes`, `read_mbs`, `write_mbs`, `usb_mbps`, `usb_driver`, `online`, `smart`, `temp_c` |
+| `system.power_w` / `input_v` | Pi | `vcgencmd pmic_read_adc`: Σ volts × amps over the rails, and `EXT5V_V` |
 | `network.pi_latency_ms` | VM | Ping to the Pi over the tunnel |
 
-The structured fields are additive: every older string field (`oci_vmN`, `pivpn`, `traffic`,
-`io_speeds`, `*_pct`, `usb_*`) is still emitted unchanged.
+`network.oci_vmN`, `network.pivpn` and `summary.zombie_details` were removed from the JSON in favour of
+`network.tunnels`, `network.pivpn_clients` and nothing (no consumer read it). The page still understands
+`oci_vmN` / `pivpn` if it is handed a snapshot from an older script. The CLI view (`health.sh` with no
+arguments) is unchanged.
 
 ## API reference
 

@@ -2,14 +2,15 @@
   "name": "homelab-dashboard",
   "version": "1.0.0",
   "private": true,
-  "description": "Cloudflare Worker + D1 dashboard for a Raspberry Pi and four Oracle Cloud VMs: health snapshots, tunnel status, IPv6 sparkline, and Slack alerting.",
+  "description": "Cloudflare Worker + D1 dashboard for a Raspberry Pi and four Oracle Cloud VMs: hub network map, tunnel status in both directions, IPv6 history, and Slack alerting with per-category mutes.",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "db:init": "wrangler d1 execute homelab-health-db --file=./schema.sql"
+    "db:init": "wrangler d1 execute homelab-health-db --file=./schema.sql",
+    "deploy:live": "wrangler deploy -c wrangler.live.toml"
   },
   "devDependencies": {
-    "wrangler": "^3.0.0"
+    "wrangler": "^4.0.0"
   }
 }

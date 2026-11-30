@@ -460,6 +460,7 @@ function renderPage(env) {
     .alert.muted p { color:var(--sub); }
 
     .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(105px, 1fr)); gap:8px; margin-bottom:14px; }
+    .tiles.four { grid-template-columns:repeat(2, minmax(0, 1fr)); }
     .tile { background:var(--raised); border-radius:12px; padding:12px; min-width:0; }
     .tile .l { font-size:12px; color:var(--sub); }
     .tile .v { font:500 24px/1.15 var(--mono); margin-top:4px; letter-spacing:-.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -597,6 +598,7 @@ function clientMain() {
       const t = (net.tunnels || []).find(x => x.name === name);
       const s = net['oci_vm' + (i + 1)] || '';
       const rate = (pi._tunnel_rates || {})[name] || null;
+      // `oci_vmN` strings: snapshots from health.sh before the structured fields
       return t ? { name, ip: t.ip, up: t.ping === 'REACHABLE', ms: t.latency_ms, hs: t.handshake_age_s, rx: t.rx_bytes, tx: t.tx_bytes, rate, endpoint: t.endpoint }
         : { name, up: s.includes('[REACHABLE]'), ms: null, hs: null, hsText: s.split('HS: ')[1] || null, rate };
     });
@@ -684,7 +686,7 @@ function clientMain() {
       }),
       { id: 'ts', name: 'Tailscale', val: m.ts.state !== 'Running' ? (m.ts.state || 'offline').toLowerCase() : tsP ? tsP.online + '/' + tsP.total + ' peers' : 'running',
         st: status('ts', m.ts.state && m.ts.state !== 'Running'), flow: tsP && tsP.online ? 2 : 0 },
-      ...m.disks.slice().reverse().map(dk => ({ id: 'disk:' + dk.id, name: dk.label.replace(' HDD', ''), val: !dk.online ? 'offline' : dk.pct == null ? 'error' : dk.pct + '% full',
+      ...m.disks.slice().reverse().map(dk => ({ id: 'disk:' + dk.id, name: dk.label.replace(' HDD', ''), val: !dk.online ? 'offline' : dk.pct == null ? 'error' : dk.pct + '%' + (dk.temp_c != null ? ' · ' + dk.temp_c + '°' : ' full'),
         st: status('disk:' + dk.id, !dk.online), flow: (dk.read_mbs || 0) + (dk.write_mbs || 0), wide: Math.min(((dk.read_mbs || 0) + (dk.write_mbs || 0)) / 25, 3) })),
     ];
     const N = list.length, CX = 210, CY = 215, RX = 160, RY = 175;
@@ -796,16 +798,18 @@ function clientMain() {
     const down = m.pi.services.filter(x => x.cls === 'bad').length;
     return head('Home server · up ' + shortUptime(s.uptime), 'Raspberry Pi 5', al ? al + ' alert' + (al > 1 ? 's' : '') : 'Healthy', al ? 'bad' : 'ok') +
       alertsFor('pi5', m) +
-      `<div class="tiles">
+      `<div class="tiles ${s.power_w != null ? 'four' : ''}">
         ${tile('CPU temp', s.temp, '°C', 'fan level ' + (s.fan ?? '—'), lvl(num(s.temp), 70, 75), spark(tr.temp, 70))}
         ${tile('Memory', s.ram_pct, '%', fmtBytes(num(s.ram_u) * 1048576) + ' of ' + fmtBytes(num(s.ram_t) * 1048576), lvl(num(s.ram_pct), 75, 85), spark(tr.ram, 85))}
         ${tile('Load', String(s.load || '').split(' ')[0], '', '5 / 15 min: ' + String(s.load || '').split(' ').slice(1).join(' / '))}
+        ${s.power_w != null ? tile('Power', s.power_w, 'W', 'board only, not the drives') : ''}
       </div>
       <div class="group">
         ${row('Throttling', thrNow ? 'now' : thrPast ? 'earlier since boot' : 'none', thrNow ? 'bad' : thrPast ? 'warn' : 'good', s.throttle_desc && s.throttle_desc !== 'none' ? s.throttle_desc : '')}
         ${row('I/O wait', s.iowait + '%', num(s.iowait) > 50 ? 'bad' : '')}
         ${row('Out-of-memory kills', s.oom === 'none' ? 'none' : s.oom_victims, s.oom === 'none' ? 'good' : 'bad')}
         ${row('Zombie processes', s.zombies, num(s.zombies) > 5 ? 'bad' : '')}
+        ${s.input_v != null ? row('Power supply', s.input_v.toFixed(2) + ' V', s.input_v < 4.8 ? 'bad' : s.input_v < 4.95 ? 'warn' : 'good', s.input_v < 4.8 ? 'below 4.8 V: the Pi will under-volt' : '') : ''}
         ${row('Swap used', s.swap + ' MiB')}
         ${row('Crash log', s.crash_msg === 'none' ? 'clean' : s.crash_msg, s.crash_msg === 'none' ? 'good' : 'bad')}
       </div>
@@ -865,7 +869,7 @@ function clientMain() {
     return head('Drive on the Pi', dk.label, pill[0], pill[1]) + alertsFor(id, m) +
       `<div class="cap"><div class="big"><b>${esc(dk.pct ?? '—')}%</b><span>${free != null ? esc(fmtBytes(free)) + ' free' : ''}</span></div>
         ${bar(dk.pct, 80, 90)}<div class="bar-l"><span>${dk.used_bytes != null ? esc(fmtBytes(dk.used_bytes)) + ' used' : ''}</span><span>${dk.size_bytes != null ? esc(fmtBytes(dk.size_bytes)) : ''} · alert at 90%</span></div></div>
-      <div class="tiles">${tile('Reading', dk.read_mbs ?? '—', 'MB/s', 'right now')}${tile('Writing', dk.write_mbs ?? '—', 'MB/s', 'right now')}</div>
+      <div class="tiles">${tile('Reading · MB/s', dk.read_mbs ?? '—', '', 'right now')}${tile('Writing · MB/s', dk.write_mbs ?? '—', '', 'right now')}${tile('Temperature', dk.temp_c ?? '—', dk.temp_c != null ? '°C' : '', dk.temp_c == null ? 'not reported by this drive' : dk.temp_c >= 55 ? 'hot for a hard drive' : 'from SMART', lvl(dk.temp_c, 50, 55))}</div>
       <div class="group">
         ${row('USB link', dk.usb_mbps ? (dk.usb_mbps >= 5000 ? dk.usb_mbps / 1000 + ' Gbps' : dk.usb_mbps + ' Mbps') : 'offline', dk.usb_mbps ? (dk.usb_mbps < 5000 ? 'warn' : '') : 'bad', dk.usb_driver ? 'driver ' + dk.usb_driver + (dk.usb_driver === 'uas' ? ' (fast)' : '') : '')}
         ${row('SMART', dk.smart === 'ok' ? 'no problems' : dk.smart, dk.smart === 'ok' ? 'good' : 'bad')}
