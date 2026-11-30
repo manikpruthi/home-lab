@@ -23,7 +23,7 @@ const SLACK_TIMEOUT_MS = 5000;
 
 const HISTORY_WINDOW_S = 24 * 60 * 60;   // the dashboard labels the sparkline "24h"
 const HISTORY_MAX = 2000;                // hard cap in case the cron is set to every minute
-const QUEUE_MAX = 1000;                  // ~3.5 days at */5 while InfluxDB is unreachable
+const QUEUE_MAX = 1000;                  // ~2 days at */3 while InfluxDB is unreachable
 const DEFAULT_DOWN_AFTER = 2;            // consecutive failed runs before the state flips to down
 
 const JSON_HEADERS = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
@@ -256,9 +256,10 @@ async function monitorIPv6(env) {
   } else if (!SLACK_WEBHOOK) {
     doc.notified = doc.state;          // alerting disabled: track silently
     alert = 'disabled';
-  } else if (mutes.network) {
-    // A recovery during a mute is dropped; an outage still alerts once unmuted.
-    if (pending === 'up') doc.notified = 'up';
+  } else if (mutes.network && pending === 'down') {
+    // Muted: a new outage stays quiet, and still alerts if it outlasts the mute.
+    // A recovery is not muted: it only arises after Slack was told the link was
+    // down, so sending it closes that outage instead of leaving it open forever.
     alert = 'muted';
   } else if (await sendSlack(SLACK_WEBHOOK, alertText(pending, doc, now))) {
     doc.notified = pending;

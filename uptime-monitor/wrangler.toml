@@ -6,7 +6,7 @@ compatibility_date = "2026-10-01"
 # Probe cadence. History is kept for 24 hours by timestamp whatever the cadence (288 points at */5).
 # homelab-dashboard marks the data stale after 15 minutes without a check, so keep this at */5 or faster.
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/3 * * * *"]
 
 # D1 database binding. This is the SAME database the homelab-dashboard Worker
 # reads: this Worker owns the `ipv6_data` row that the dashboard renders as its

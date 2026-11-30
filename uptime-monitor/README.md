@@ -14,18 +14,19 @@ from outside the LAN.
   failed check. Redirects are not followed: any 2xx/3xx answer from the endpoint itself counts as up,
   so a redirect to an IPv4-reachable host can't hide a dead IPv6 path.
 - **Debounced state** — up is confirmed by one good run; down needs `DOWN_AFTER_RUNS` failed runs in a
-  row (default 2, i.e. about 5 minutes). A one-off blip shows as a red bar in the sparkline but sends
+  row (default 2, i.e. about 3–6 minutes at `*/3`). A one-off blip shows as a red bar in the sparkline but sends
   no alert. The outage is dated from its first failed check.
 - **Reliable, state-based alerting** — Slack fires on `up → down` and `down → up` only. The last state
   Slack was told about is stored separately from the real state, so a failed Slack call is retried on
   the next run instead of being lost. Recovery messages include the outage length.
-- **Respects the dashboard's mute** — when the `network` category is muted in homelab-dashboard, no
-  alert is sent. An outage that is still ongoing when you unmute alerts then; a recovery that happened
-  while muted is dropped.
+- **Respects the dashboard's mute** — when the `network` category is muted in homelab-dashboard, a new
+  outage sends nothing; if it is still ongoing when you unmute, it alerts then. A recovery is always
+  sent when Slack was told about the outage, even while muted, so an announced outage is never left
+  open in Slack.
 - **24-hour history** — points older than 24 hours are dropped by timestamp, so the dashboard's "24h"
   sparkline is accurate whatever the cron cadence.
 - **Durable Influx queue (optional)** — points accumulate in their own D1 row (up to 1,000, about
-  3.5 days at `*/5`) and the whole queue is replayed on the next successful write, so an InfluxDB
+  2 days at `*/3`) and the whole queue is replayed on the next successful write, so an InfluxDB
   outage loses nothing. Without `INFLUX_URL` and `INFLUX_TOKEN` the Influx step is skipped entirely.
 - **Fails safe** — if D1 can't be read, the run stops without writing, so a transient error can't wipe
   the history or re-send an alert. An unparseable state row is copied to `ipv6_data_corrupt` before a
@@ -36,7 +37,7 @@ from outside the LAN.
 ## Architecture
 
 ```text
-  cron (*/5)       ──┐
+  cron (*/3)       ──┐
   POST /run (secret)─┴──► probe PI_IPV6_URL (3 tries, 3s timeout, no redirects)
                                   │
                                   v
@@ -120,9 +121,20 @@ trims the history to 24 hours.
 | `DOWN_AFTER_RUNS` | no | Consecutive failed runs before the state flips to down. Default `2`; `1` alerts on the first failed run |
 | D1 binding `HEALTH_DB` | yes | Case-sensitive binding name — the code reads `env.HEALTH_DB` |
 
-Cron cadence is set in `wrangler.toml` (`crons = ["*/5 * * * *"]`). The history window is 24 hours
-regardless of cadence; homelab-dashboard flags the data as stale after 15 minutes without a check, so
-keep the cadence at 5 minutes or shorter.
+Cron cadence is set in `wrangler.toml` (`crons = ["*/3 * * * *"]`, 480 points a day). The history
+window is 24 hours regardless of cadence; homelab-dashboard flags the data as stale after 15 minutes
+without a check, so keep the cadence at 5 minutes or shorter.
+
+Store `SLACK_WEBHOOK`, `INFLUX_TOKEN`, `INFLUX_SECRET` and `RUN_SECRET` as **secrets** (Dashboard →
+Settings → Variables and Secrets → *Encrypt*, or `wrangler secret put`). Plain-text variables are
+readable by anyone with read access to the account, and the webhook lets anyone post to your channel.
+
+### Deploying with wrangler
+
+`wrangler.toml` is a template. Put the real Worker name and D1 id in a git-ignored `wrangler.live.toml`
+and deploy with `npx wrangler deploy -c wrangler.live.toml`. Keep `keep_vars = true` in it, or the deploy
+deletes plain-text variables set in the dashboard, and `workers_dev = false` if the Worker has no public
+route (it only runs on the cron).
 
 ## HTTP endpoints
 

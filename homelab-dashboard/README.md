@@ -44,6 +44,9 @@ aggregates them at the edge, and Slack gets the alerts.
 - **Change-based Slack** — only the cron run posts: new and resolved alerts, then a reminder of
   still-active alerts every 6 hours. Numbers are ignored when comparing, so `RAM (86%)` → `RAM (87%)` is
   not a new alert. "ARM instance grabbed" is notified once and never re-reminded.
+  Muting a category stops new alerts and reminders for it, but never reports an alert as resolved just
+  because it was muted: an alert Slack already announced stays tracked, and its real resolution is
+  still posted.
 - **Stale-while-revalidate** — `/api/data` answers from the cached snapshot and starts a background
   refresh when any host's last poll is older than 20 minutes. An unreachable host shows as offline with
   the time of its last good data, and contributes one *Host unreachable* alert instead of stale ones.

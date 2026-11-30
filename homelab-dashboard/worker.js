@@ -37,7 +37,7 @@ const FETCH_TIMEOUT_MS = 12000;
 const STALE_MS = 20 * 60 * 1000;          // page load refreshes in background past this age
 const REMIND_MS = 6 * 60 * 60 * 1000;     // Slack re-reminds about unchanged active alerts
 const IPV6_WINDOW_S = 24 * 60 * 60;      // sparkline window; matches uptime-monitor's retention and the "24h" label
-const IPV6_STALE_S = 15 * 60;            // uptime-monitor runs every 5 min, so 3 missed runs = stale
+const IPV6_STALE_S = 15 * 60;            // uptime-monitor runs every 3 min, so 5 missed runs = stale
 
 const JSON_HEADERS = {
   'Content-Type': 'application/json',
@@ -223,12 +223,17 @@ function ipv6Alerts(mon, mutes, nowS) {
 const alertKey = a => `${a.host}: ${a.text}`.toLowerCase().replace(/\d+(\.\d+)?/g, '#');
 
 // Slack only on change (new / resolved) plus a periodic reminder for still-active alerts.
+// Muting stops new alerts and reminders for a category, but an alert Slack already
+// announced stays tracked: it is not reported as resolved just because it was muted,
+// and its real resolution is still posted so it never stays open in Slack.
 function buildSlackUpdate(alerts, prev = {}, nowMs) {
   const current = new Map(alerts.filter(a => !a.muted).map(a => [alertKey(a), `${a.host}: ${a.text}`]));
+  const stillActive = new Set(alerts.map(alertKey));
   const previous = prev.active || {};
+  const carried = Object.entries(previous).filter(([k]) => !current.has(k) && stillActive.has(k));
 
   const added = [...current].filter(([k]) => !(k in previous)).map(([, label]) => label);
-  const resolved = Object.entries(previous).filter(([k]) => !current.has(k)).map(([, label]) => label);
+  const resolved = Object.entries(previous).filter(([k]) => !stillActive.has(k)).map(([, label]) => label);
   const reminders = [...current.values()].filter(label => !ONE_SHOT_ALERT.test(label));
   const remindDue = reminders.length > 0 && nowMs - (prev.last_sent || 0) >= REMIND_MS;
 
@@ -242,7 +247,7 @@ function buildSlackUpdate(alerts, prev = {}, nowMs) {
   const changed = added.length > 0 || resolved.length > 0;
   return {
     message,
-    state: { active: Object.fromEntries(current), last_sent: message ? nowMs : (prev.last_sent || 0) },
+    state: { active: { ...Object.fromEntries(carried), ...Object.fromEntries(current) }, last_sent: message ? nowMs : (prev.last_sent || 0) },
     dirty: changed || !!message
   };
 }

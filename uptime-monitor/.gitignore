@@ -1,0 +1,5 @@
+# Local secrets, live deploy config, wrangler state
+.dev.vars
+wrangler.live.toml
+.wrangler/
+node_modules/
