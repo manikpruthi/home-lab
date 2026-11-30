@@ -9,6 +9,10 @@ Built for a phone first.
   <img src="docs/screenshots/mobile-hub.jpg" alt="Phone: hub map with a broken VM2 tunnel and a nearly full WD drive" width="260">
   <img src="docs/screenshots/mobile-vm-detail.jpg" alt="Phone: VM2 details screen showing which direction of the tunnel failed" width="260">
 </p>
+<p>
+  <img src="docs/screenshots/mobile-services.jpg" alt="Phone: services map with a film streaming from WD through Jellyfin and VM4, and a download into the boot SSD" width="260">
+  <img src="docs/screenshots/mobile-jellyfin.jpg" alt="Phone: Jellyfin screen listing who is watching what, from which drive and through which way out" width="260">
+</p>
 <img src="docs/screenshots/desktop.jpg" alt="Laptop: hub map with the WD drive's details in the right-hand column" width="760">
 
 It is the read side of a small NOC: each node runs a bash health script that emits JSON, the Worker
@@ -19,11 +23,25 @@ aggregates them at the edge, and Slack gets the alerts.
 - **Hub map** — the Pi 5 sits in the centre with a memory ring; ten spokes run to the Internet, PiVPN,
   VM1–VM4, Tailscale and the three USB drives. A working link is green, a broken one is a red dashed line
   with a ✕, an offline host is a grey dashed line.
+- **Services map** — a second map (the *Network / Services* switch above the map, remembered per
+  device) laid out top to bottom: ways in (home & VPN, Cloudflare Tunnel, the Oracle relay) → apps on the Pi
+  (Pi-hole, Jellyseerr, Jellyfin) → behind the scenes (Sonarr/Radarr, aria2 and its torrent peers) → drives.
+  A stream lights up its whole chain: the drive Jellyfin reads from (its library folder), Jellyfin, and the
+  way out (home, Cloudflare or the VM relaying it), with the rate from the media's bitrate. Downloads flow
+  peers → aria2 → boot SSD; the dashed arcs under the drives move while files are imported or a backup
+  runs, and turn amber when a backup is overdue. Each tab's dot shows the worst state on that map and pulses
+  while data moves there. Every box opens its own screen: who is watching what (drive → Jellyfin → way out
+  → device, play method, progress), downloads with progress, the Sonarr/Radarr queue, Jellyseerr requests,
+  Pi-hole queries and blocked share, Cloudflare edge connections and requests per minute, what each VM
+  relays, and each backup's last good run.
+- **Containers** — the Pi screen lists every Docker container with one word each (healthy, running,
+  starting, unhealthy, stopped, not started), problems first.
 - **Dots are real traffic** — dots move along a spoke only while data is flowing, in the direction it
   flows: into the Pi in one lane (drive reads, downloads, data a VM sends), out in the other (drive writes,
   uploads, streams to a VM). More and faster dots mean a higher rate. Rates are averages since the previous
   poll, from cumulative byte counters (`/proc/diskstats`, interface and WireGuard counters), with a floor
-  below which a link counts as quiet (drives 0.5 MB/s, internet 25 KB/s, tunnels and VPNs 2 KB/s). The
+  below which a link counts as quiet (drives 1 MB/s, internet 25 KB/s, tunnels and VPNs 2 KB/s; the boot SSD
+  idles around 0.5 MB/s of reads from the OS and containers). The
   1-second `iostat` sample is no longer used for the map: it was taken while the health script itself
   was reading from the boot SSD, which made that drive look busy all the time.
 - **Details** — every node opens its details. On a phone they slide in as their own screen with a
@@ -84,6 +102,8 @@ aggregates them at the edge, and Slack gets the alerts.
 | Switch inside an alert card | Mutes / unmutes that alert's category |
 | Refresh (top right) | Polls all hosts now; asks for the admin user and password once per tab |
 | Tap the IPv6 strip | Opens the Internet details |
+| Network / Services (above the map) | Switches maps; the choice is remembered on this device |
+| Tap "imports · backups" under the drives | Opens the backups screen |
 | Done (laptop, Notifications) | Returns to the node you were on |
 | `…/#vm2`, `…/#disk:wd` | Opens straight to that node's details |
 
@@ -171,6 +191,14 @@ ssh pi5 '~/scripts/vm_tool.sh run "cp ~/vm_health.sh ~/vm_health.sh.bak"; ~/scri
 ```
 
 Without `WORKER_SECRET` the VM script answers 403 to every request.
+
+The services map is fed by optional probes in `health.sh --json`, each switched on by its setting in
+`health.env` (see `health.env.example`): `JELLYFIN_API_KEY` (+ `JELLYFIN_DRIVES`), `ARIA2_RPC`,
+`SONARR_URL`/`SONARR_CONFIG`, `RADARR_URL`/`RADARR_CONFIG`, `JELLYSEERR_URL`/`JELLYSEERR_SETTINGS`,
+`CLOUDFLARED_METRICS`, `PIHOLE_CONTAINER` and `BACKUP_CHECKS`. All of them call apps on the Pi itself
+(`localhost` or `docker exec`); the Worker never talks to Jellyfin or any other app, and no app key leaves
+the Pi. Sonarr, Radarr and Jellyseerr keys are read from each app's own config file at run time, so a
+rotated key needs no change here. The probes run in parallel with the other checks (a run takes about 2.5 s).
 
 ## Deploying with wrangler
 
@@ -274,7 +302,12 @@ journal lines and process names can't produce invalid JSON. Fields the UI reads 
 | `storage.disks[]` | Pi | `id`, `label`, `pct`, `used_bytes`, `size_bytes`, `read_mbs`, `write_mbs`, `usb_mbps`, `usb_driver`, `online`, `smart`, `temp_c` |
 | `system.power_w` / `input_v` | Pi | `vcgencmd pmic_read_adc`: Σ volts × amps over the rails, and `EXT5V_V` |
 | `network.pi_latency_ms` | VM | Ping to the Pi over the tunnel |
-| `counters` | Pi | Cumulative bytes: `disk.{boot,wd,toshiba}.{read,write}` from `/proc/diskstats`, `if.{wan,wg0,wg1,tailscale0}.{rx,tx}` from `/sys/class/net` (`wan` is the default-route interface). The Worker turns two polls into `_rates` |
+| `apps.jellyfin` | Pi | `{up, sessions[]}`: per session `user`, `client`, `device`, `title`, `method`, `paused`, `bitrate_bps`, `progress_pct`, `drive` (from `JELLYFIN_DRIVES`), `via` (`cloudflare` when Jellyfin sees 127.0.0.1, `vm` with `vm` = VMn when it sees a wg1 VM address, else `home`) |
+| `apps.aria2` / `sonarr` / `radarr` / `jellyseerr` | Pi | Download speed and active items; queue length and items; request counts. `{up:false}` when the app does not answer |
+| `apps.cloudflared` / `apps.pihole` | Pi | `{edge_links, requests}` from cloudflared's metrics; `{queries_15m, blocked_15m}` from Pi-hole's FTL database |
+| `backups` | Pi | Per `BACKUP_CHECKS` entry: `{ok_at, max_days, running}` (last line containing the success text in the newest three logs) |
+| `docker.containers[]` | Pi | `{name, state, health}` from `docker ps -a` |
+| `counters` | Pi | Cumulative bytes: `disk.{boot,wd,toshiba}.{read,write}` from `/proc/diskstats`, `if.{wan,wg0,wg1,tailscale0}.{rx,tx}` from `/sys/class/net` (`wan` is the default-route interface), `cf.requests` from cloudflared. The Worker turns two polls into `_rates` |
 
 `network.oci_vmN`, `network.pivpn` and `summary.zombie_details` were removed from the JSON in favour of
 `network.tunnels`, `network.pivpn_clients` and nothing (no consumer read it). The page still understands
@@ -293,7 +326,8 @@ arguments) is unchanged.
 ## Security notes
 
 - **The dashboard and `/api/data` are unauthenticated.** They expose hostnames, service names, disk
-  usage, and error strings. Put the hostname behind Cloudflare Access, a WAF rule, or an origin-side
+  usage, and error strings, and with the services map also Jellyfin user names, device names and what
+  is playing. Put the hostname behind Cloudflare Access, a WAF rule, or an origin-side
   password before pointing a public DNS record at it.
 - Admin auth is a timing-safe comparison against `ADMIN_USER`/`ADMIN_PASS` secrets. Nothing is
   hardcoded — the committed copy contains no credentials.

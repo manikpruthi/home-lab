@@ -21,6 +21,11 @@ BOOT_ID="${BOOT_ID:-}"; WD_ID="${WD_ID:-}"; TOSHIBA_ID="${TOSHIBA_ID:-}"
 DNS6_SERVER="${DNS6_SERVER:-::1}"
 read -ra VM_IPS <<< "${VM_IPS:-}"
 SERVICE_EXCLUDE="${SERVICE_EXCLUDE:-cloudflared-update|pi-health-api}"
+# Services map (all optional; an unset probe is simply left out of the JSON)
+JELLYFIN_URL="${JELLYFIN_URL:-http://localhost:8096}"; JELLYFIN_API_KEY="${JELLYFIN_API_KEY:-}"; JELLYFIN_DRIVES="${JELLYFIN_DRIVES:-}"
+ARIA2_RPC="${ARIA2_RPC:-}"; CLOUDFLARED_METRICS="${CLOUDFLARED_METRICS:-}"; PIHOLE_CONTAINER="${PIHOLE_CONTAINER:-}"
+SONARR_URL="${SONARR_URL:-}"; SONARR_CONFIG="${SONARR_CONFIG:-}"; RADARR_URL="${RADARR_URL:-}"; RADARR_CONFIG="${RADARR_CONFIG:-}"
+JELLYSEERR_URL="${JELLYSEERR_URL:-}"; JELLYSEERR_SETTINGS="${JELLYSEERR_SETTINGS:-}"; BACKUP_CHECKS="${BACKUP_CHECKS:-}"
 LOG_DIR="${LOG_DIR:-$HOME/logs/health}"
 
 # ---------------- LOGGING & ROTATION ----------------
@@ -131,6 +136,102 @@ if command -v docker >/dev/null 2>&1 && systemctl is-active --quiet docker; then
     (sudo timeout 5 docker ps --filter "health=unhealthy" --format "{{.Names}}" | paste -sd ',' | sed 's/,/, /g') > "$T/d_unhealthy" &
     (sudo timeout 5 docker ps -a --filter "status=exited" --filter "status=dead" --format "{{.Names}}" | paste -sd ',' | sed 's/,/, /g') > "$T/d_down" &
     DOCKER_UP=1
+    (sudo timeout 5 docker ps -a --format '{{.Names}}|{{.State}}|{{.Status}}' 2>/dev/null) > "$T/containers" &
+fi
+
+# ---------------- APPS FOR THE SERVICES MAP (JSON only) ----------------
+# Each probe writes one small JSON object to $T/app_<name>; a probe that is not configured
+# writes nothing, and one whose app does not answer writes {"up":false}.
+jget() { curl -s -m 3 "$@" 2>/dev/null; }
+or_down() { if [[ -n "$1" ]]; then echo "$1"; else echo '{"up":false}'; fi; }
+
+probe_jellyfin() {   # who is playing what, from which drive, and through which way in
+    local h="Authorization: MediaBrowser Token=\"$JELLYFIN_API_KEY\"" sess ids items out
+    sess=$(jget -H "$h" "$JELLYFIN_URL/Sessions?activeWithinSeconds=900")
+    jq -e 'type == "array"' <<< "$sess" >/dev/null 2>&1 || { echo '{"up":false}'; return; }
+    ids=$(jq -r '[.[] | select(.NowPlayingItem) | .NowPlayingItem.Id] | join(",")' <<< "$sess")
+    items=""; [[ -n "$ids" ]] && items=$(jget -H "$h" "$JELLYFIN_URL/Items?Ids=$ids&Fields=Path,MediaSources")
+    jq -e '.Items | type == "array"' <<< "${items:-null}" >/dev/null 2>&1 || items='{"Items":[]}'
+    # RemoteEndPoint: 127.0.0.1/::1 = cloudflared (tunnel), a wg1 VM address = the Oracle relay, else home/VPN
+    # sessions on stdin, items via --slurpfile: jq 1.6 rejects large documents passed with --argjson
+    out=$(printf '%s' "$sess" | jq -c --slurpfile it <(printf '%s' "$items") --arg drives "$JELLYFIN_DRIVES" --arg vms "${VM_IPS[*]}" '
+      . as $s | $it[0] as $it | ($drives | split(" ") | map(select(length > 0) | split(":") | {p: .[0], d: .[1]})) as $dm
+      | ($vms | split(" ") | map(select(length > 0))) as $vm
+      | ($it.Items | map({key: .Id, value: .}) | from_entries) as $byId
+      | {up: true, sessions: [$s[] | select(.NowPlayingItem) | . as $x | $x.NowPlayingItem as $n | ($byId[$n.Id] // {}) as $i
+          | ($i.Path // $n.Path // "") as $path | (($x.RemoteEndPoint // "") | sub("^::ffff:"; "")) as $ip | ($vm | index($ip)) as $vi
+          | {user: $x.UserName, client: $x.Client, device: $x.DeviceName,
+             title: (if $n.Type == "Episode" then "\($n.SeriesName) · S\($n.ParentIndexNumber)E\($n.IndexNumber)"
+                     else $n.Name + (if $n.ProductionYear then " (\($n.ProductionYear))" else "" end) end),
+             method: ($x.PlayState.PlayMethod // null), paused: ($x.PlayState.IsPaused // false),
+             bitrate_bps: ($x.TranscodingInfo.Bitrate // $i.MediaSources[0].Bitrate // null),
+             progress_pct: (if ($n.RunTimeTicks // 0) > 0 then (($x.PlayState.PositionTicks // 0) * 100 / $n.RunTimeTicks | floor) else null end),
+             drive: ([$dm[] | select(. as $m | $path | startswith($m.p + "/")) | .d][0] // null),
+             via: (if $ip == "127.0.0.1" or $ip == "::1" then "cloudflare" elif $vi != null then "vm" else "home" end),
+             vm: (if $vi != null then "VM\($vi + 1)" else null end)}]}' 2>/dev/null)
+    or_down "$out"
+}
+
+probe_aria2() {   # global speed plus the first five active downloads
+    local out; out=$(jget -H 'Content-Type: application/json' "$ARIA2_RPC" -d '{"jsonrpc":"2.0","id":"h","method":"system.multicall","params":[[
+        {"methodName":"aria2.getGlobalStat","params":[]},
+        {"methodName":"aria2.tellActive","params":[["totalLength","completedLength","downloadSpeed","bittorrent","files"]]}]]}' |
+      jq -c '.result as [[$g], [$a]] | {up: true, down_bps: ($g.downloadSpeed | tonumber), up_bps: ($g.uploadSpeed | tonumber),
+        active: ($g.numActive | tonumber), waiting: ($g.numWaiting | tonumber),
+        items: [$a[:5][] | (.totalLength | tonumber) as $t | {name: (.bittorrent.info.name // (.files[0].path | split("/") | last)),
+          size: $t, pct: (if $t > 0 then ((.completedLength | tonumber) * 100 / $t | floor) else 0 end), down_bps: (.downloadSpeed | tonumber)}]}' 2>/dev/null)
+    or_down "$out"
+}
+
+probe_arr() {   # Sonarr / Radarr download queue; the API key is read from the app's own config.xml
+    local key out; key=$(grep -oP '(?<=<ApiKey>)[^<]+' "$2" 2>/dev/null)
+    [[ -n "$key" ]] && out=$(jget -H "X-Api-Key: $key" "$1/api/v3/queue?pageSize=5" | jq -c '{up: true, queue: .totalRecords,
+        items: [.records[] | {title, state: (.trackedDownloadState // .status), pct: (if (.size // 0) > 0 then ((.size - .sizeleft) * 100 / .size | floor) else null end)}]}' 2>/dev/null)
+    or_down "$out"
+}
+
+probe_jellyseerr() {
+    local key out; key=$(jq -r '.main.apiKey // empty' "$JELLYSEERR_SETTINGS" 2>/dev/null)
+    [[ -n "$key" ]] && out=$(jget -H "X-Api-Key: $key" "$JELLYSEERR_URL/api/v1/request/count" | jq -c '{up: true, pending, processing, approved, total}' 2>/dev/null)
+    or_down "$out"
+}
+
+probe_cloudflared() {   # Prometheus text: edge connections and a request counter (the Worker turns it into req/min)
+    jget "$CLOUDFLARED_METRICS" | awk '/^cloudflared_tunnel_ha_connections /{c=$2} /^cloudflared_tunnel_total_requests /{r=$2}
+        END {if (c != "") printf "{\"up\":true,\"edge_links\":%d,\"requests\":%d}\n", c, r; else print "{\"up\":false}"}'
+}
+
+probe_pihole() {   # queries and blocked answers over the last 15 minutes, from FTL's own database
+    local r; r=$(sudo timeout 5 docker exec "$PIHOLE_CONTAINER" pihole-FTL sqlite3 /etc/pihole/pihole-FTL.db \
+        "select count(*), coalesce(sum(status in (1,4,5,6,7,8,9,10,11,16)), 0) from queries where timestamp > strftime('%s','now') - 900" 2>/dev/null)
+    if [[ "$r" =~ ^[0-9]+\|[0-9]+$ ]]; then echo "{\"up\":true,\"queries_15m\":${r%|*},\"blocked_15m\":${r#*|}}"; else echo '{"up":false}'; fi
+}
+
+probe_backups() {   # BACKUP_CHECKS = "name|max_days|process|success text|log glob;..."
+    local entries=() e name max proc text glob files line ok run out="{}"
+    IFS=';' read -ra entries <<< "$BACKUP_CHECKS"
+    for e in "${entries[@]}"; do
+        IFS='|' read -r name max proc text glob <<< "$e"
+        [[ -z "$name" ]] && continue
+        # newest three logs only; every line starts with "YYYY-MM-DD HH:MM:SS"
+        files=$(ls -1t $glob 2>/dev/null | head -3)
+        line=$([[ -n "$files" ]] && grep -h -- "$text" $files 2>/dev/null | sort | tail -1)
+        ok=null; [[ -n "$line" ]] && ok=$(date -d "${line:0:19}" +%s 2>/dev/null || echo null)
+        run=false; pgrep -f -- "$proc" >/dev/null 2>&1 && run=true
+        out=$(jq -c --arg n "$name" --argjson ok "$ok" --argjson max "${max:-8}" --argjson run "$run" '. + {($n): {ok_at: $ok, max_days: $max, running: $run}}' <<< "$out")
+    done
+    echo "$out"
+}
+
+if [[ "$1" == "--json" ]]; then
+    [[ -n "$JELLYFIN_API_KEY" ]] && probe_jellyfin > "$T/app_jellyfin" &
+    [[ -n "$ARIA2_RPC" ]] && probe_aria2 > "$T/app_aria2" &
+    [[ -n "$SONARR_URL" && -n "$SONARR_CONFIG" ]] && probe_arr "$SONARR_URL" "$SONARR_CONFIG" > "$T/app_sonarr" &
+    [[ -n "$RADARR_URL" && -n "$RADARR_CONFIG" ]] && probe_arr "$RADARR_URL" "$RADARR_CONFIG" > "$T/app_radarr" &
+    [[ -n "$JELLYSEERR_URL" && -n "$JELLYSEERR_SETTINGS" ]] && probe_jellyseerr > "$T/app_jellyseerr" &
+    [[ -n "$CLOUDFLARED_METRICS" ]] && probe_cloudflared > "$T/app_cloudflared" &
+    [[ -n "$PIHOLE_CONTAINER" ]] && probe_pihole > "$T/app_pihole" &
+    [[ -n "$BACKUP_CHECKS" ]] && probe_backups > "$T/backups" &
 fi
 
 # ---------------- UPTIME & CRASH DETECTION ----------------
@@ -516,18 +617,29 @@ if [[ "$1" == "--json" ]]; then
         [[ -n "${IF#*:}" && -r "$dir/rx_bytes" ]] || continue
         COUNTERS_TSV+="if.${IF%%:*}.rx"$'\t'"$(<"$dir/rx_bytes")"$'\n'"if.${IF%%:*}.tx"$'\t'"$(<"$dir/tx_bytes")"$'\n'
     done
+    CF_REQ=$(jq -r '.requests // empty' "$T/app_cloudflared" 2>/dev/null)
+    [[ -n "$CF_REQ" ]] && COUNTERS_TSV+="cf.requests"$'\t'"$CF_REQ"$'\n'
     COUNTERS_JSON=$(printf '%s' "$COUNTERS_TSV" | jq -R -s -c 'split("\n") | map(select(length>0) | split("\t") | {(.[0]): (.[1] | tonumber)}) | add // {}')
     [[ -z "$COUNTERS_JSON" ]] && COUNTERS_JSON='{}'
 
+    APPS_JSON='{}'
+    for A in jellyfin aria2 sonarr radarr jellyseerr cloudflared pihole; do
+        [[ -s "$T/app_$A" ]] && jq -e . "$T/app_$A" >/dev/null 2>&1 && APPS_JSON=$(jq -c --arg a "$A" --slurpfile v "$T/app_$A" '. + {($a): $v[0]}' <<< "$APPS_JSON")
+    done
+    BACKUPS_JSON=$(jq -c . "$T/backups" 2>/dev/null); [[ -z "$BACKUPS_JSON" ]] && BACKUPS_JSON=null
+    CONTAINERS_JSON=$(jq -R -s -c 'split("\n") | map(select(length > 0) | split("|")
+        | {name: .[0], state: .[1], health: ((.[2] | capture("\\((?<h>healthy|unhealthy|health: starting)\\)") | .h) // null)})' "$T/containers" 2>/dev/null)
+    [[ -z "$CONTAINERS_JSON" ]] && CONTAINERS_JSON='[]'
+
     EXTRA=$(jq -n -c --argjson tunnels "${TUNNELS_JSON:-[]}" --argjson vpn "${VPN_JSON:-[]}" \
         --argjson ts "${TS_PEERS:-null}" --argjson traffic "${TRAFFIC:-null}" --argjson disks "${DISKS_JSON:-[]}" \
-        --argjson counters "$COUNTERS_JSON" \
+        --argjson counters "$COUNTERS_JSON" --argjson apps "$APPS_JSON" --argjson backups "$BACKUPS_JSON" --argjson containers "$CONTAINERS_JSON" \
         --arg inet_ms "$(<"$T/ip4_ms")" --arg power "$POWER_W" --arg input_v "$INPUT_V" \
         '{network: {tunnels: $tunnels, pivpn_clients: $vpn, tailscale_peers: $ts, traffic_detail: $traffic,
                     internet_latency_ms: ($inet_ms | tonumber? // null)},
           storage: {disks: $disks},
           system: {power_w: ($power | tonumber? // null), input_v: ($input_v | tonumber? // null)},
-          counters: $counters}')
+          counters: $counters, apps: $apps, backups: $backups, docker: {containers: $containers}}')
     JSON_OUT=$(jq -c --argjson x "$EXTRA" '. * $x' <<< "$JSON_OUT")
 
     echo "$JSON_OUT" | tee -a "$LOG_FILE"
