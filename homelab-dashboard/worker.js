@@ -156,10 +156,29 @@ function tunnelRates(old, fresh, now) {
   return out;
 }
 
+// Average bytes/s for every cumulative counter in health.sh's `counters` map
+// (drive sectors read/written, interface rx/tx), over the time since the previous
+// poll. Counters that went backwards (reboot) are skipped. `_window_s` is the span.
+function counterRates(old, fresh, now) {
+  const prev = old?.counters, cur = fresh?.counters, prevAt = old?._meta?.fetched_at;
+  if (!prev || !cur || typeof cur !== 'object' || !prevAt) return {};
+  const dt = (new Date(now) - new Date(prevAt)) / 1000;
+  if (!(dt > 0)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(cur)) {
+    const d = v - prev[k];
+    if (Number.isFinite(d) && d >= 0) out[k] = Math.round(d / dt);
+  }
+  return Object.keys(out).length ? { ...out, _window_s: Math.round(dt) } : {};
+}
+
 // fetched_at = last successful fetch; attempted_at = last try (success or not).
 function mergeHost(host, old = {}, fresh, now) {
   if (fresh) {
-    if (host.id === 'pi5') fresh._tunnel_rates = tunnelRates(old, fresh, now);
+    if (host.id === 'pi5') {
+      fresh._tunnel_rates = tunnelRates(old, fresh, now);
+      fresh._rates = counterRates(old, fresh, now);
+    }
     fresh._trends = trendsFor(host, old._trends || {}, fresh);
     fresh._meta = { fetched_at: now, attempted_at: now };
     fresh._online = true;
@@ -409,6 +428,7 @@ function renderPage(env) {
     h1 { margin:0; font-size:23px; font-weight:700; letter-spacing:-.3px; line-height:1.2; }
     h1 em { font-style:normal; color:var(--bad); }
     h1 .ok { color:var(--good); }
+    h1 .mu { color:var(--warn); }
     .updated { color:var(--sub); font-size:13px; margin-top:3px; }
     .updated.stale { color:var(--warn); }
     .hbtns { display:flex; gap:8px; flex:none; }
@@ -422,8 +442,9 @@ function renderPage(env) {
     .chips { display:flex; gap:6px; flex-wrap:wrap; margin:4px 0 2px; }
     .chip { font-size:13px; padding:6px 11px; border-radius:20px; border:1px solid var(--bad); background:none; display:flex; gap:7px; align-items:center; cursor:pointer; text-align:left; }
     .chip b { color:var(--bad); font:500 12px var(--mono); }
-    .chip.muted { border-color:var(--line); color:var(--sub); }
-    .chip.muted b { color:var(--sub); }
+    .chip.muted { border-color:rgba(232,163,61,.5); }
+    .chip.muted b { color:var(--warn); }
+    .chip i { font-style:normal; font-size:11.5px; color:var(--warn); border:1px solid rgba(232,163,61,.4); border-radius:6px; padding:0 5px; }
     .chip.clear { border-color:#2d4a39; color:var(--good); cursor:default; }
 
     svg.hub { width:100%; max-width:640px; margin:0 auto; height:auto; display:block; }
@@ -442,50 +463,57 @@ function renderPage(env) {
     .strip .t span { color:var(--sub); text-align:right; }
     .axis { display:flex; justify-content:space-between; font:11px var(--mono); color:var(--faint); margin-top:4px; }
 
-    /* ---- detail sheet: side column on wide screens, bottom sheet on phones ---- */
-    .sheet { background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:20px; align-self:start; position:sticky; top:16px; max-height:calc(100vh - 32px); overflow:auto; }
+    /* ---- details: a side column on wide screens, a full screen pushed over the map on phones ---- */
+    .sheet { background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:22px 22px 18px; align-self:start; position:sticky; top:16px; max-height:calc(100vh - 32px); overflow:auto; overscroll-behavior:contain; }
     .sheet:empty { display:none; }
-    .grab { display:none; }
-    .sh-head { display:flex; align-items:flex-start; gap:12px; margin-bottom:16px; }
-    .sh-head .ttl { flex:1; min-width:0; }
-    .eyebrow { font-size:12px; color:var(--sub); text-transform:uppercase; letter-spacing:.7px; }
-    .sh-head h2 { margin:2px 0 0; font-size:22px; letter-spacing:-.3px; line-height:1.2; }
-    .pill { font-size:12px; font-weight:600; padding:4px 10px; border-radius:20px; white-space:nowrap; margin-top:2px; }
+    .navbar, .pager { display:none; }
+    .d-head { display:flex; align-items:flex-start; gap:12px; margin-bottom:18px; }
+    .d-head .ttl { flex:1; min-width:0; }
+    .eyebrow { font-size:13px; color:var(--sub); }
+    .d-head h2 { margin:1px 0 0; font-size:26px; letter-spacing:-.5px; line-height:1.15; }
+    .pill { font-size:12.5px; font-weight:600; padding:5px 11px; border-radius:20px; white-space:nowrap; margin-top:3px; }
     .pill.ok { background:rgba(111,191,142,.13); color:var(--good); }
     .pill.warn { background:rgba(232,163,61,.14); color:var(--warn); }
     .pill.bad { background:rgba(255,90,69,.14); color:var(--bad); }
     .pill.off { background:var(--raised); color:var(--sub); }
-    .x { width:32px; height:32px; border-radius:50%; border:0; background:var(--raised); cursor:pointer; display:grid; place-items:center; flex:none; color:var(--sub); }
-    .x svg { width:14px; height:14px; }
+    .textbtn { border:0; background:none; color:var(--fg); font:600 14px 'Public Sans'; padding:6px 2px; margin-top:2px; cursor:pointer; }
+    .textbtn:hover { color:var(--good); }
 
-    .alert { background:rgba(255,90,69,.08); border:1px solid rgba(255,90,69,.25); border-radius:12px; padding:12px 14px; margin-bottom:10px; }
-    .alert.muted { background:var(--raised); border-color:var(--line); }
+    .alert { border-radius:12px; padding:12px 14px; margin-bottom:18px; background:rgba(255,90,69,.09); border:1px solid rgba(255,90,69,.3); }
+    .alert.muted { background:rgba(232,163,61,.07); border-color:rgba(232,163,61,.3); }
     .alert p { margin:0 0 6px; font-weight:500; }
-    .alert .mute-row { margin-top:10px; padding-top:10px; border-top:1px solid rgba(255,255,255,.07); }
-    .alert.muted p { color:var(--sub); }
+    .alert .mute-row { margin-top:10px; padding-top:10px; border-top:1px solid rgba(255,255,255,.08); }
+    .alert.muted .mute-row .k { color:var(--warn); }
 
-    .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(105px, 1fr)); gap:8px; margin-bottom:14px; }
-    .tiles.four { grid-template-columns:repeat(2, minmax(0, 1fr)); }
-    .tile { background:var(--raised); border-radius:12px; padding:12px; min-width:0; }
-    .tile .l { font-size:12px; color:var(--sub); }
-    .tile .v { font:500 24px/1.15 var(--mono); margin-top:4px; letter-spacing:-.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .tile .v small { font-size:13px; color:var(--sub); margin-left:2px; letter-spacing:0; }
-    .tile .s { font-size:12px; color:var(--sub); margin-top:4px; }
-    .tile svg { display:block; margin-top:6px; width:100%; height:26px; }
-    .tile.bad .v { color:var(--bad); } .tile.warn .v { color:var(--warn); } .tile.good .v { color:var(--good); }
+    .hero { margin:2px 0 18px; }
+    .hero svg { width:100%; height:auto; display:block; }
+    .hero svg text { font-family:'Public Sans', sans-serif; fill:var(--fg); }
+    .hero .note { text-align:center; margin-top:4px; }
 
-    .sec { font-size:12px; color:var(--sub); text-transform:uppercase; letter-spacing:.7px; margin:18px 0 8px; display:flex; justify-content:space-between; }
-    .group { background:var(--raised); border-radius:12px; overflow:hidden; }
-    .row { display:flex; align-items:center; gap:10px; padding:11px 14px; min-height:44px; font-size:14px; }
-    .row + .row { border-top:1px solid var(--line); }
+    .stats { display:grid; grid-template-columns:repeat(var(--n, 3), minmax(0, 1fr)); border-top:1px solid var(--line); border-bottom:1px solid var(--line); margin-bottom:4px; }
+    .stat { padding:13px 10px 13px 0; min-width:0; }
+    .stat + .stat { padding-left:14px; border-left:1px solid var(--line); }
+    .stats.n4 .stat:nth-child(3) { padding-left:0; border-left:0; }
+    .stats.n4 .stat:nth-child(n+3) { border-top:1px solid var(--line); }
+    .stat .l { font-size:12.5px; color:var(--sub); }
+    .stat .v { font:500 24px/1.15 var(--mono); margin-top:3px; letter-spacing:-.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .stat .v small { font-size:13px; color:var(--sub); margin-left:2px; letter-spacing:0; }
+    .stat .s { font-size:12px; color:var(--sub); margin-top:3px; }
+    .stat svg { display:block; margin-top:6px; width:100%; height:24px; }
+    .stat.bad .v { color:var(--bad); } .stat.warn .v { color:var(--warn); } .stat.good .v { color:var(--good); }
+
+    .sec { font-size:13px; font-weight:600; color:var(--sub); margin:24px 0 2px; display:flex; justify-content:space-between; gap:10px; }
+    .sec span + span { font-weight:400; }
+    .list .row { display:flex; align-items:center; gap:10px; padding:11px 0; min-height:46px; font-size:14.5px; border-bottom:1px solid var(--line); }
+    .list .row:last-child { border-bottom:0; }
     .row .k { flex:1; min-width:0; }
-    .row .k small { display:block; color:var(--sub); font-size:12px; margin-top:1px; overflow-wrap:anywhere; }
-    .row .v { font:13px var(--mono); color:var(--fg); text-align:right; }
+    .row .k small { display:block; color:var(--sub); font-size:12.5px; margin-top:1px; overflow-wrap:anywhere; }
+    .row .v { font:13.5px var(--mono); color:var(--fg); text-align:right; }
     .row .v.bad { color:var(--bad); } .row .v.warn { color:var(--warn); } .row .v.good { color:var(--good); } .row .v.dim { color:var(--sub); }
     .dot { width:8px; height:8px; border-radius:50%; flex:none; background:var(--good); }
     .dot.warn { background:var(--warn); } .dot.bad { background:var(--bad); } .dot.off { background:var(--faint); }
 
-    .cap { margin-bottom:14px; }
+    .cap { margin:0 0 16px; }
     .cap .big { display:flex; align-items:baseline; justify-content:space-between; }
     .cap .big b { font:500 40px/1 var(--mono); letter-spacing:-1px; }
     .cap .big span { color:var(--sub); font-size:13px; }
@@ -494,10 +522,6 @@ function renderPage(env) {
     .bar i.warn { background:var(--warn); } .bar i.bad { background:var(--bad); }
     .bar b { position:absolute; top:-4px; bottom:-4px; width:2px; background:var(--sub); border-radius:1px; }
     .bar-l { display:flex; justify-content:space-between; font-size:12px; color:var(--sub); margin-top:6px; }
-
-    .link-hero { background:var(--raised); border-radius:12px; padding:10px 8px 6px; margin-bottom:14px; }
-    .link-hero svg { width:100%; height:auto; display:block; }
-    .link-hero svg text { font-family:'Public Sans', sans-serif; fill:var(--fg); }
 
     /* switch */
     .sw { position:relative; width:44px; height:26px; flex:none; border:0; padding:0; border-radius:13px; background:var(--track); cursor:pointer; transition:background .15s; }
@@ -517,21 +541,30 @@ function renderPage(env) {
     .err { color:var(--bad); font-size:13px; min-height:18px; }
 
     .toast { position:fixed; left:50%; bottom:calc(20px + env(safe-area-inset-bottom)); transform:translateX(-50%); background:var(--raised); border:1px solid var(--edge); padding:10px 16px; border-radius:10px; font-size:14px; z-index:30; }
-    .scrim { display:none; }
     .loading { color:var(--sub); text-align:center; padding:60px 0; }
 
     @media (max-width: 860px) {
       .app { grid-template-columns:1fr; padding:14px 12px 28px; gap:10px; }
       h1 { font-size:20px; }
-      .sheet { position:fixed; left:0; right:0; bottom:0; top:auto; max-height:85vh; border-radius:20px 20px 0 0; border-bottom:0;
-        padding:8px 18px calc(22px + env(safe-area-inset-bottom)); transform:translateY(105%); transition:transform .28s cubic-bezier(.2,.8,.2,1);
-        z-index:20; box-shadow:0 -12px 40px rgba(0,0,0,.55); }
+      /* Details slide in over the map as their own screen; the phone's back gesture or "Map" returns.
+         align-self:normal undoes the column's "start", which would size a fixed box to its content. */
+      .sheet { position:fixed; inset:0; align-self:normal; max-height:none; border:0; border-radius:0; background:var(--bg); padding:0 18px calc(26px + env(safe-area-inset-bottom));
+        transform:translateX(100%); visibility:hidden; z-index:20; box-shadow:-24px 0 48px rgba(0,0,0,.45);
+        transition:transform .3s cubic-bezier(.2,.8,.2,1), visibility 0s linear .3s; }
       .sheet:empty { display:block; }
-      .sheet.open { transform:none; }
-      .grab { display:block; width:40px; height:5px; border-radius:3px; background:var(--edge); margin:4px auto 14px; }
-      .scrim { display:block; position:fixed; inset:0; background:rgba(0,0,0,.5); opacity:0; pointer-events:none; transition:opacity .2s; z-index:19; }
-      .scrim.open { opacity:1; pointer-events:auto; }
+      .sheet.open { transform:none; visibility:visible; transition:transform .3s cubic-bezier(.2,.8,.2,1), visibility 0s; }
+      .navbar { display:flex; align-items:center; position:sticky; top:0; z-index:2; margin:0 -18px 10px; padding:calc(4px + env(safe-area-inset-top)) 8px 4px;
+        background:rgba(15,18,20,.92); -webkit-backdrop-filter:blur(14px); backdrop-filter:blur(14px); }
+      .back { display:flex; align-items:center; gap:2px; min-height:44px; padding:0 14px 0 2px; border:0; background:none; color:var(--fg); font:600 16px 'Public Sans'; cursor:pointer; }
+      .back svg { width:22px; height:22px; }
+      .d-head .textbtn { display:none; }
+      .pager { display:flex; gap:10px; margin-top:28px; }
+      .pager button { flex:1; min-width:0; min-height:50px; display:flex; align-items:center; gap:6px; padding:0 14px; border:1px solid var(--line); border-radius:12px; background:var(--surface); color:var(--fg); font:600 14.5px 'Public Sans'; cursor:pointer; }
+      .pager button.next { justify-content:flex-end; }
+      .pager button span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .pager svg { width:18px; height:18px; flex:none; color:var(--sub); }
     }
+    @media (prefers-reduced-motion: reduce) { .sheet, .sheet.open { transition:none; } }
   </style>
 </head>
 <body>
@@ -547,12 +580,16 @@ function renderPage(env) {
 // ---------------------------------------------------------------------------
 
 function clientMain() {
-  const state = { data: null, creds: null, sel: null, sheet: null, pending: null, busy: false, toast: '' };
+  const state = { data: null, creds: null, sel: null, auth: false, pending: null, busy: false, toast: '', pushed: false };
   const $ = id => document.getElementById(id);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : null; };
   const narrow = () => window.innerWidth <= 860;
-  const COL = { good: '#6fbf8e', warn: '#e8a33d', bad: '#ff5a45', link: '#56626a', edge: '#3a4248', sub: '#939c9f', off: '#4a5357' };
+  // up = a healthy link; idle = a link with no data moving in the hero diagrams
+  const COL = { fg: '#e9ecea', good: '#6fbf8e', warn: '#e8a33d', bad: '#ff5a45', up: '#4e8a66', edge: '#3a4248', sub: '#939c9f', off: '#4a5357', pkt: '#dcefe3', pktBad: '#ffb4a9' };
+  // Average rates (bytes/s) below which a link counts as quiet and shows no moving dots.
+  // Drives: the OS and containers keep the boot SSD ticking at a few hundred KB/s.
+  const BUSY = { disk: 500e3, tunnel: 2e3, wan: 25e3, vpn: 2e3, ts: 2e3 };
 
   const CATS = [
     ['global', 'Machine unreachable', 'A host stopped answering the dashboard'],
@@ -583,6 +620,7 @@ function clientMain() {
   const fmtRate = bps => bps == null ? '—' : fmtBytes(bps) + '/s';
   const shortUptime = s => String(s || '').replace(/ weeks?/, 'w').replace(/ days?/, 'd').replace(/ hours?/, 'h').replace(/ minutes?/, 'm').split(', ').slice(0, 2).join(' ');
   const lvl = (v, w, b) => v == null ? '' : v >= b ? 'bad' : v >= w ? 'warn' : '';
+  const colOf = cls => cls === 'bad' ? COL.bad : cls === 'warn' ? COL.warn : COL.sub;
 
   // ---------- normalise the snapshot (new structured fields, falling back to the old strings) ----------
   function model(d) {
@@ -590,22 +628,28 @@ function clientMain() {
     const sys = pi.system || {}, st = pi.storage || {}, net = pi.network || {}, io = pi.io_speeds || {};
     const piOnline = pi._online !== false && !!pi.system;
     const vmIds = d._vms || Object.keys(d).filter(k => /^vm\d+$/.test(k)).sort();
+    // Average bytes/s since the previous poll, from health.sh's cumulative counters (worker.js counterRates).
+    const rates = pi._rates || {};
+    const rate = k => (Number.isFinite(rates[k]) ? rates[k] : null);
 
-    const disks = Array.isArray(st.disks) && st.disks.length ? st.disks.map(x => ({ ...x }))
+    const disks = (Array.isArray(st.disks) && st.disks.length ? st.disks.map(x => ({ ...x }))
       : [['boot', 'Boot SSD', st.boot_pct, io.boot, st.usb_boot], ['wd', 'WD HDD', st.wd_pct, io.wd, st.usb_wd], ['toshiba', 'Toshiba HDD', st.toshiba_pct, io.toshiba, st.usb_tosh]]
         .map(([id, label, pct, ios, usb]) => {
           const m = String(ios || '').match(/([\d.]+)\s*R\s*\|\s*([\d.]+)\s*W/);
           return { id, label, pct: num(pct), read_mbs: m ? +m[1] : null, write_mbs: m ? +m[2] : null, usb_mbps: num(usb), usb_driver: (String(usb || '').match(/\[(.+)\]/) || [])[1] || null, online: usb !== 'OFFLINE', smart: 'ok' };
-        });
+        }))
+      // rd/wr are poll-window averages. The 1-second iostat sample (read_mbs) is not used for the map:
+      // it is taken while health.sh itself runs, so the boot SSD always looked busy reading.
+      .map(dk => ({ ...dk, rd: rate('disk.' + dk.id + '.read'), wr: rate('disk.' + dk.id + '.write') }));
 
     const tunnels = vmIds.map((id, i) => {
       const name = 'VM' + (i + 1);
       const t = (net.tunnels || []).find(x => x.name === name);
       const s = net['oci_vm' + (i + 1)] || '';
-      const rate = (pi._tunnel_rates || {})[name] || null;
+      const r = (pi._tunnel_rates || {})[name] || null;
       // `oci_vmN` strings: snapshots from health.sh before the structured fields
-      return t ? { name, ip: t.ip, up: t.ping === 'REACHABLE', ms: t.latency_ms, hs: t.handshake_age_s, rx: t.rx_bytes, tx: t.tx_bytes, rate, endpoint: t.endpoint }
-        : { name, up: s.includes('[REACHABLE]'), ms: null, hs: null, hsText: s.split('HS: ')[1] || null, rate };
+      return t ? { name, ip: t.ip, up: t.ping === 'REACHABLE', ms: t.latency_ms, hs: t.handshake_age_s, rx: t.rx_bytes, tx: t.tx_bytes, rate: r, endpoint: t.endpoint }
+        : { name, up: s.includes('[REACHABLE]'), ms: null, hs: null, hsText: s.split('HS: ')[1] || null, rate: r };
     });
 
     let vpn = Array.isArray(net.pivpn_clients) ? net.pivpn_clients : null;
@@ -629,25 +673,32 @@ function clientMain() {
     const mon = pi.ipv6_monitor || null;
     return {
       pi: { online: piOnline, meta: pi._meta, sys, procs: pi.processes || {}, trends: pi._trends || {}, docker: pi.docker || {}, services: services(pi.services), st },
-      disks, tunnels, vms, vpn,
-      ts: { state: net.tailscale_state || (net.tailscale ? '' : 'OFFLINE'), self: net.tailscale, peers: net.tailscale_peers },
+      disks, tunnels, vms, vpn, window: rates._window_s || null,
+      vpnRate: { rx: rate('if.wg0.rx'), tx: rate('if.wg0.tx') },
+      ts: { state: net.tailscale_state || (net.tailscale ? '' : 'OFFLINE'), self: net.tailscale, peers: net.tailscale_peers, rx: rate('if.tailscale0.rx'), tx: rate('if.tailscale0.tx') },
       net: {
         dns4: net.dns4 === '✓', dns6: net.dns6 === '✓', ip4: net.ipv4 === '✓', ip6: net.ipv6 === '✓', ms: net.internet_latency_ms,
-        traffic: net.traffic_detail || null, trafficText: net.traffic, mon,
+        traffic: net.traffic_detail || null, trafficText: net.traffic, mon, down: rate('if.wan.rx'), up: rate('if.wan.tx'),
       },
       alerts: d._alerts || [], mutes: d._mutes || {},
     };
   }
 
+  // Status colour follows what the state means, not the raw systemd word:
+  // green = running or finished fine, amber = running but logged an error in the last hour,
+  // red = down, grey = switched off on purpose or idle.
   function services(obj) {
     return Object.entries(obj || {}).map(([name, s]) => {
-      const health = s.health || '', status = s.status || 'unknown';
-      let cls = '';
+      const health = s.health || '', st = s.status || 'unknown', err = s.last_error || '';
+      const disabled = health === 'DISABLED' || (health === 'INFO' && /service is disabled/i.test(err));
+      let cls, label = st;
       if (health === 'DOWN' || health === 'ERRORS_FOUND') cls = 'bad';
-      else if (health === 'DISABLED') cls = 'off';
-      else if (status === 'inactive' || status === 'not running') cls = 'warn';
-      else if (health === 'INFO') cls = 'off';
-      return { name, status: health === 'DISABLED' ? 'disabled' : status, cls, err: s.last_error || '', grabbed: s.grabbed === 'yes' };
+      else if (disabled) { cls = 'off'; label = 'disabled'; }
+      else if (health === 'INFO') cls = 'warn';
+      else if (st === 'active' || st === 'running') cls = 'good';
+      else if (st === 'exited') { cls = 'good'; label = 'ran ok'; }
+      else cls = 'off';
+      return { name, status: label, cls, err: disabled ? '' : err, grabbed: s.grabbed === 'yes' };
     });
   }
 
@@ -670,6 +721,7 @@ function clientMain() {
   }
 
   // ---------- hub nodes ----------
+  // fin = bytes/s flowing towards the Pi, fout = away from it; link = state of the line itself.
   function nodes(m) {
     const ofNode = id => m.alerts.filter(a => alertNode(a, m) === id);
     const status = (id, extraBad) => {
@@ -678,21 +730,25 @@ function clientMain() {
       return al.length ? 'warn' : 'ok';
     };
     const vpnOn = m.vpn.filter(c => c.online).length;
-    const tsP = m.ts.peers;
+    const tsP = m.ts.peers, tsRun = !m.ts.state || m.ts.state === 'Running';
     const netBad = !m.net.ip4 || !m.net.dns4 || !m.net.dns6 || (m.net.mon && (m.net.mon.stale || (m.net.mon.history?.length && m.net.mon.state !== 'up')));
     const list = [
-      { id: 'net', name: 'Internet', val: m.net.ms != null ? m.net.ms.toFixed(0) + ' ms' : (m.net.ip4 && m.net.ip6 ? 'v4 ✓ v6 ✓' : 'check'), st: status('net', netBad), flow: 6 },
-      { id: 'vpn', name: 'PiVPN', val: m.vpn.length ? vpnOn + '/' + m.vpn.length + ' online' : 'no clients', st: status('vpn'), flow: vpnOn ? 2 : 0 },
+      { id: 'net', name: 'Internet', val: m.net.ms != null ? m.net.ms.toFixed(0) + ' ms' : (m.net.ip4 && m.net.ip6 ? 'v4 ✓ v6 ✓' : 'check'), st: status('net', netBad),
+        link: m.net.ip4 ? 'ok' : 'bad', fin: m.net.down, fout: m.net.up, busy: BUSY.wan },
+      { id: 'vpn', name: 'PiVPN', val: m.vpn.length ? vpnOn + '/' + m.vpn.length + ' online' : 'no clients', st: status('vpn'),
+        link: 'ok', fin: m.vpnRate.rx, fout: m.vpnRate.tx, busy: BUSY.vpn },
       ...m.vms.map((v, i) => {
         const t = m.tunnels[i];
-        const down = !v.online ? 'off' : (!t.up || !v.tunnelOk) ? 'bad' : '';
-        return { id: v.id, name: v.name, val: !v.online ? 'offline' : down ? 'tunnel down' : 'RAM ' + v.ram + '%', st: !v.online ? 'off' : status(v.id, down === 'bad'),
-          link: down || 'ok', flow: down ? 0 : 1 + Math.min(((t.rate?.rx_bps || 0) + (t.rate?.tx_bps || 0)) / 4000, 6) };
+        const link = !v.online ? 'off' : (!t.up || !v.tunnelOk) ? 'bad' : 'ok';
+        return { id: v.id, name: v.name, val: !v.online ? 'offline' : link === 'bad' ? 'tunnel down' : 'RAM ' + v.ram + '%', valCls: lvl(v.ram, 75, 85),
+          st: !v.online ? 'off' : status(v.id, link === 'bad'), link, fin: t.rate?.rx_bps, fout: t.rate?.tx_bps, busy: BUSY.tunnel };
       }),
-      { id: 'ts', name: 'Tailscale', val: m.ts.state !== 'Running' ? (m.ts.state || 'offline').toLowerCase() : tsP ? tsP.online + '/' + tsP.total + ' peers' : 'running',
-        st: status('ts', m.ts.state && m.ts.state !== 'Running'), flow: tsP && tsP.online ? 2 : 0 },
-      ...m.disks.slice().reverse().map(dk => ({ id: 'disk:' + dk.id, name: dk.label.replace(' HDD', ''), val: !dk.online ? 'offline' : dk.pct == null ? 'error' : dk.pct + '%' + (dk.temp_c != null ? ' · ' + dk.temp_c + '°' : ' full'),
-        st: status('disk:' + dk.id, !dk.online), flow: (dk.read_mbs || 0) + (dk.write_mbs || 0), wide: Math.min(((dk.read_mbs || 0) + (dk.write_mbs || 0)) / 25, 3) })),
+      { id: 'ts', name: 'Tailscale', val: !tsRun ? (m.ts.state || 'offline').toLowerCase() : tsP ? tsP.online + '/' + tsP.total + ' peers' : 'running',
+        st: status('ts', !tsRun), link: tsRun ? 'ok' : 'bad', fin: m.ts.rx, fout: m.ts.tx, busy: BUSY.ts },
+      ...m.disks.slice().reverse().map(dk => ({ id: 'disk:' + dk.id, name: dk.label.replace(' HDD', ''),
+        val: !dk.online ? 'offline' : dk.pct == null ? 'error' : dk.pct + '%' + (dk.temp_c != null ? ' · ' + dk.temp_c + '°' : ' full'),
+        valCls: lvl(dk.pct, 80, 90) || lvl(dk.temp_c, 50, 55), st: status('disk:' + dk.id, !dk.online), link: dk.online ? 'ok' : 'bad',
+        fin: dk.rd, fout: dk.wr, busy: BUSY.disk })),
     ];
     const N = list.length, CX = 210, CY = 215, RX = 160, RY = 175;
     list.forEach((n, i) => { const a = (-90 + i * 360 / N) * Math.PI / 180; n.x = CX + RX * Math.cos(a); n.y = CY + RY * Math.sin(a); });
@@ -701,6 +757,18 @@ function clientMain() {
 
   const stroke = s => s === 'bad' ? COL.bad : s === 'warn' ? COL.warn : s === 'off' ? COL.off : COL.edge;
   const dotCol = s => s === 'bad' ? COL.bad : s === 'warn' ? COL.warn : s === 'off' ? COL.off : COL.good;
+
+  // Moving dots along a straight path: more and faster dots the further the rate is above `busy`.
+  function packets(x1, y1, x2, y2, bps, busy, fill) {
+    if (!(bps >= busy)) return '';
+    const k = Math.log10(bps / busy);
+    const n = Math.min(1 + Math.round(k), 4), dur = Math.max(0.9, 3.2 - k * 0.6);
+    let out = '';
+    for (let i = 0; i < n; i++) {
+      out += `<circle class="pkt" r="2.6" fill="${fill}"><animateMotion dur="${dur.toFixed(2)}s" begin="-${(i * dur / n + 0.01).toFixed(2)}s" repeatCount="indefinite" path="M${x1.toFixed(1)} ${y1.toFixed(1)} L${x2.toFixed(1)} ${y2.toFixed(1)}"/></circle>`;
+    }
+    return out;
+  }
 
   function spoke(n) {
     const CX = 210, CY = 215, NW = 88, NH = 42;
@@ -713,29 +781,29 @@ function clientMain() {
       return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="2" stroke-dasharray="5 4"/>` +
         (n.link === 'bad' ? `<g transform="translate(${mx},${my})"><circle r="9" fill="#0f1214" stroke="${c}" stroke-width="1.5"/><path d="M-3.5 -3.5 L3.5 3.5 M3.5 -3.5 L-3.5 3.5" stroke="${c}" stroke-width="1.8"/></g>` : '');
     }
-    const bad = n.st === 'bad';
-    let out = `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${bad ? COL.bad : COL.link}" stroke-width="${1.6 + (n.wide || 0)}" stroke-linecap="round"/>`;
-    if (n.flow > 0) {
-      const dur = Math.max(1, 4.5 - n.flow / 4).toFixed(2);
-      for (let i = 0; i < 2; i++) out += `<circle class="pkt" r="2.6" fill="${bad ? COL.bad : '#cfd6d4'}"><animateMotion dur="${dur}s" begin="-${(i * dur / 2 + 0.01).toFixed(2)}s" repeatCount="indefinite" path="M${x2} ${y2} L${x1} ${y1}"/></circle>`;
-    }
-    return out;
+    const bad = n.st === 'bad', fill = bad ? COL.pktBad : COL.pkt;
+    // Two lanes 2.4 px either side of the line: towards the Pi and away from it.
+    const px = -uy * 2.4, py = ux * 2.4;
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${bad ? COL.bad : COL.up}" stroke-width="1.8" stroke-linecap="round"/>` +
+      packets(x2 + px, y2 + py, x1 + px, y1 + py, n.fin, n.busy, fill) +
+      packets(x1 - px, y1 - py, x2 - px, y2 - py, n.fout, n.busy, fill);
   }
 
   function nodeSvg(n) {
     const NW = 88, NH = 42, x = n.x - NW / 2, y = n.y - NH / 2;
+    const valFill = n.st === 'bad' && !n.valCls ? COL.bad : colOf(n.valCls);
     return `<g class="node ${state.sel === n.id ? 'sel' : ''}" data-open="${esc(n.id)}" role="button" tabindex="0" aria-label="${esc(n.name + ', ' + n.val)}">
       <rect class="frame" x="${x}" y="${y}" width="${NW}" height="${NH}" rx="10" fill="#171c1f" stroke="${stroke(n.st)}" stroke-width="1.3"/>
       <circle cx="${x + 12}" cy="${y + 14}" r="3.5" fill="${dotCol(n.st)}"/>
       <text x="${x + 21}" y="${y + 18}" font-size="12.5" font-weight="600">${esc(n.name)}</text>
-      <text x="${x + 10}" y="${y + 33}" font-size="11" class="m" fill="${n.st === 'bad' ? COL.bad : COL.sub}">${esc(n.val)}</text>
+      <text x="${x + 10}" y="${y + 33}" font-size="11" class="m" fill="${valFill}">${esc(n.val)}</text>
     </g>`;
   }
 
   function hub(m, ns) {
     const CX = 210, CY = 215, r = 50, s = m.pi.sys;
     const ram = (num(s.ram_pct) || 0) / 100, a0 = -Math.PI / 2, a1 = a0 + ram * 2 * Math.PI;
-    const arc = ram > 0 ? `<path d="M${CX + r * Math.cos(a0)} ${CY + r * Math.sin(a0)} A${r} ${r} 0 ${ram > .5 ? 1 : 0} 1 ${CX + r * Math.cos(a1)} ${CY + r * Math.sin(a1)}" fill="none" stroke="${ram >= .85 ? COL.bad : '#b9c2c0'}" stroke-width="3" stroke-linecap="round"/>` : '';
+    const arc = ram > 0 ? `<path d="M${CX + r * Math.cos(a0)} ${CY + r * Math.sin(a0)} A${r} ${r} 0 ${ram > .5 ? 1 : 0} 1 ${CX + r * Math.cos(a1)} ${CY + r * Math.sin(a1)}" fill="none" stroke="${ram >= .85 ? COL.bad : ram >= .75 ? COL.warn : '#b9c2c0'}" stroke-width="3" stroke-linecap="round"/>` : '';
     const piAl = m.alerts.filter(a => alertNode(a, m) === 'pi5');
     const piSt = !m.pi.online ? 'off' : piAl.some(a => !a.muted) ? 'bad' : piAl.length ? 'warn' : 'ok';
     return `<svg class="hub" viewBox="0 0 420 430" aria-label="Network map">
@@ -744,8 +812,8 @@ function clientMain() {
         <circle class="frame" cx="${CX}" cy="${CY}" r="57" fill="#171c1f" stroke="${stroke(piSt)}" stroke-width="1.5"/>
         <circle cx="${CX}" cy="${CY}" r="${r}" fill="none" stroke="#2a3135" stroke-width="3"/>${arc}
         <text x="${CX}" y="${CY - 8}" text-anchor="middle" font-size="17" font-weight="700">Pi 5</text>
-        ${m.pi.online ? `<text x="${CX}" y="${CY + 10}" text-anchor="middle" font-size="11.5" class="m" fill="${COL.sub}">${esc(s.temp)}°C</text>
-        <text x="${CX}" y="${CY + 25}" text-anchor="middle" font-size="11.5" class="m" fill="${COL.sub}">mem ${esc(s.ram_pct)}%</text>`
+        ${m.pi.online ? `<text x="${CX}" y="${CY + 10}" text-anchor="middle" font-size="11.5" class="m" fill="${colOf(lvl(num(s.temp), 70, 75))}">${esc(s.temp)}°C</text>
+        <text x="${CX}" y="${CY + 25}" text-anchor="middle" font-size="11.5" class="m" fill="${colOf(lvl(num(s.ram_pct), 75, 85))}">mem ${esc(s.ram_pct)}%</text>`
         : `<text x="${CX}" y="${CY + 14}" text-anchor="middle" font-size="12" class="m" fill="${COL.bad}">offline</text>`}
       </g>
       ${ns.map(nodeSvg).join('')}
@@ -769,117 +837,162 @@ function clientMain() {
 
   const spark = (arr, warnAt) => {
     if (!arr || arr.length < 2) return '';
-    const w = 100, h = 26, lo = Math.min(...arr), hi = Math.max(...arr), span = (hi - lo) || 1;
+    const w = 100, h = 24, lo = Math.min(...arr), hi = Math.max(...arr), span = (hi - lo) || 1;
     const pts = arr.map((v, i) => [(i * (w - 6) / (arr.length - 1) + 3).toFixed(1), (h - 4 - (v - lo) / span * (h - 8)).toFixed(1)]);
     const last = pts[pts.length - 1], hot = warnAt != null && arr[arr.length - 1] >= warnAt;
     return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline points="${pts.map(p => p.join(',')).join(' ')}" fill="none" stroke="${hot ? COL.warn : '#7d888c'}" stroke-width="1.5" vector-effect="non-scaling-stroke"/><circle cx="${last[0]}" cy="${last[1]}" r="2.5" fill="#e9ecea"/></svg>`;
   };
 
-  // ---------- detail sheet building blocks ----------
-  const X = '<svg viewBox="0 0 14 14"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
-  const head = (eyebrow, title, pill, pillCls) => `<div class="grab"></div><div class="sh-head"><div class="ttl"><div class="eyebrow">${esc(eyebrow)}</div><h2>${esc(title)}</h2></div>${pill ? `<span class="pill ${pillCls}">${esc(pill)}</span>` : ''}<button class="x" data-close aria-label="Close">${X}</button></div>`;
-  const tile = (l, v, unit, sub, cls, extra) => `<div class="tile ${cls || ''}"><div class="l">${esc(l)}</div><div class="v">${esc(v)}${unit ? `<small>${esc(unit)}</small>` : ''}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ''}${extra || ''}</div>`;
+  // ---------- detail screen building blocks ----------
+  const CHEV_L = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 4.5 7 10l5.5 5.5"/></svg>';
+  const CHEV_R = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 4.5 13 10l-5.5 5.5"/></svg>';
+  // Phones get a navigation bar ("‹ Map", like any app's back button); wide screens have no
+  // back at all, the column just shows whatever is selected on the map.
+  const head = (eyebrow, title, pill, pillCls, wideBtn) =>
+    `<div class="navbar"><button class="back" data-back>${CHEV_L}<span>${state.auth ? 'Cancel' : 'Map'}</span></button></div>` +
+    `<div class="d-head"><div class="ttl"><div class="eyebrow">${esc(eyebrow)}</div><h2>${esc(title)}</h2></div>${pill ? `<span class="pill ${pillCls}">${esc(pill)}</span>` : ''}${wideBtn ? `<button class="textbtn" data-back>${esc(wideBtn)}</button>` : ''}</div>`;
+  const stat = (l, v, unit, sub, cls, extra) => `<div class="stat ${cls || ''}"><div class="l">${esc(l)}</div><div class="v">${esc(v ?? '—')}${unit ? `<small>${esc(unit)}</small>` : ''}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ''}${extra || ''}</div>`;
+  const stats = items => { const xs = items.filter(Boolean); return `<div class="stats ${xs.length === 4 ? 'n4' : ''}" style="--n:${xs.length === 4 ? 2 : xs.length}">${xs.join('')}</div>`; };
   const row = (k, v, cls, sub) => `<div class="row"><div class="k">${esc(k)}${sub ? `<small>${esc(sub)}</small>` : ''}</div><div class="v ${cls || ''}">${esc(v)}</div></div>`;
+  const list = rows => `<div class="list">${rows.filter(Boolean).join('')}</div>`;
+  const sec = (a, b) => `<div class="sec"><span>${esc(a)}</span>${b ? `<span>${esc(b)}</span>` : ''}</div>`;
   const sw = (cat, on) => `<button class="sw" role="switch" aria-checked="${on}" data-mute="${esc(cat)}" aria-label="Mute ${esc(catName(cat))} alerts"></button>`;
   const bar = (pct, w, b) => `<div class="bar"><i class="${lvl(pct, w, b)}" style="width:${Math.min(Math.max(pct || 0, 0), 100)}%"></i><b style="left:${b}%"></b></div>`;
+  const windowNote = m => m.window ? 'Averages over the last ' + fmtAge(m.window) : 'Rates appear after two readings';
+
+  // The link a node stands for, drawn the same way as on the map: top arrow left→right,
+  // bottom arrow right→left, dots moving while data flows that way.
+  function pairHero(a, b, top, bot, note) {
+    const box = (x, label) => `<rect x="${x}" y="24" width="76" height="50" rx="11" fill="#171c1f" stroke="${COL.edge}"/><text x="${x + 38}" y="54" text-anchor="middle" font-size="14" font-weight="700">${esc(label)}</text>`;
+    const arrow = (y, dir, o) => {
+      const [x1, x2] = dir > 0 ? [88, 234] : [234, 88];
+      return `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${o.c}" stroke-width="2" ${o.dashed ? 'stroke-dasharray="5 4"' : ''}/>` +
+        `<path d="M${x2 - dir * 7} ${y - 5} L${x2} ${y} L${x2 - dir * 7} ${y + 5}" fill="none" stroke="${o.c}" stroke-width="2" stroke-linejoin="round"/>` +
+        (o.dashed ? '' : packets(x1, y, x2 - dir * 8, y, o.bps, o.busy, COL.pkt));
+    };
+    return `<div class="hero"><svg viewBox="0 0 322 98" role="img" aria-label="${esc(a + ' to ' + b + ': ' + top.label + '. ' + b + ' to ' + a + ': ' + bot.label)}">
+      ${box(4, a)}${box(242, b)}
+      ${arrow(38, 1, top)}<text x="161" y="28" text-anchor="middle" font-size="11.5" fill="${top.tc || COL.sub}">${esc(top.label)}</text>
+      ${arrow(60, -1, bot)}<text x="161" y="82" text-anchor="middle" font-size="11.5" fill="${bot.tc || COL.sub}">${esc(bot.label)}</text>
+    </svg>${note ? `<div class="note">${esc(note)}</div>` : ''}</div>`;
+  }
+
+  // Header pill for an item: red while an alert notifies, amber when its alerts are all muted.
+  function alertPill(id, m, okText) {
+    const al = m.alerts.filter(a => alertNode(a, m) === id), live = al.filter(a => !a.muted).length;
+    if (live) return [live + ' alert' + (live > 1 ? 's' : ''), 'bad'];
+    if (al.length) return [al.length + ' muted alert' + (al.length > 1 ? 's' : ''), 'warn'];
+    return [okText, 'ok'];
+  }
 
   function alertsFor(id, m) {
     const al = m.alerts.filter(a => alertNode(a, m) === id);
     const cats = [...new Set(al.map(a => a.cat))];
     return cats.map(c => {
-      const list = al.filter(a => a.cat === c), muted = !!m.mutes[c];
-      return `<div class="alert ${muted ? 'muted' : ''}">${list.map(a => `<p>${esc(a.text)}</p>`).join('')}
+      const items = al.filter(a => a.cat === c), muted = !!m.mutes[c];
+      return `<div class="alert ${muted ? 'muted' : ''}">${items.map(a => `<p>${esc(a.text)}</p>`).join('')}
         <div class="mute-row"><div class="k">${muted ? 'Muted: no Slack messages for ' : 'Mute '}${esc(catName(c).toLowerCase())} alerts</div>${sw(c, muted)}</div></div>`;
     }).join('');
   }
 
-  const svcList = list => list.length ? `<div class="group">${list.map(s => `<div class="row"><span class="dot ${s.cls}"></span><div class="k">${esc(s.name)}${s.err ? `<small>${esc(s.err)}</small>` : ''}${s.grabbed ? '<small>ARM instance grabbed</small>' : ''}</div><div class="v ${s.cls === 'bad' ? 'bad' : s.cls === 'warn' ? 'warn' : 'dim'}">${esc(s.status)}</div></div>`).join('')}</div>` : '<div class="note">No services reported.</div>';
+  const svcList = items => items.length ? list(items.map(s => `<div class="row"><span class="dot ${s.cls === 'good' ? '' : s.cls}"></span><div class="k">${esc(s.name)}${s.err ? `<small>${esc(s.err)}</small>` : ''}${s.grabbed ? '<small>ARM instance grabbed</small>' : ''}</div><div class="v ${s.cls === 'off' ? 'dim' : s.cls}">${esc(s.status)}</div></div>`)) : '<div class="note">No services reported.</div>';
+
+  // Previous / next item in map order, so a phone can step through without going back.
+  function pager(id, ns) {
+    const order = [{ id: 'pi5', name: 'Pi 5' }, ...ns];
+    const i = order.findIndex(n => n.id === id);
+    if (i < 0) return '';
+    const p = order[(i - 1 + order.length) % order.length], n = order[(i + 1) % order.length];
+    return `<div class="pager"><button data-open="${esc(p.id)}" aria-label="Previous: ${esc(p.name)}">${CHEV_L}<span>${esc(p.name)}</span></button><button class="next" data-open="${esc(n.id)}" aria-label="Next: ${esc(n.name)}"><span>${esc(n.name)}</span>${CHEV_R}</button></div>`;
+  }
 
   function piSheet(m) {
     const s = m.pi.sys, p = m.pi.procs, tr = m.pi.trends;
     if (!m.pi.online) return head('Home server', 'Raspberry Pi 5', 'Offline', 'off') + alertsFor('pi5', m) + `<div class="note">Last good data ${esc(ago(m.pi.meta?.fetched_at))}.</div>`;
     const thr = parseInt(s.throttle, 16), thrNow = Number.isNaN(thr) || (thr & 0xF) !== 0, thrPast = !Number.isNaN(thr) && (thr & 0xF0000) !== 0;
-    const al = m.alerts.filter(a => alertNode(a, m) === 'pi5' && !a.muted).length;
-    const down = m.pi.services.filter(x => x.cls === 'bad').length;
-    return head('Home server · up ' + shortUptime(s.uptime), 'Raspberry Pi 5', al ? al + ' alert' + (al > 1 ? 's' : '') : 'Healthy', al ? 'bad' : 'ok') +
+    const pill = alertPill('pi5', m, 'Healthy');
+    const svc = m.pi.services, down = svc.filter(x => x.cls === 'bad').length;
+    const load = String(s.load || '').split(' ');
+    return head('Home server · up ' + shortUptime(s.uptime), 'Raspberry Pi 5', pill[0], pill[1]) +
       alertsFor('pi5', m) +
-      `<div class="tiles ${s.power_w != null ? 'four' : ''}">
-        ${tile('CPU temp', s.temp, '°C', 'fan level ' + (s.fan ?? '—'), lvl(num(s.temp), 70, 75), spark(tr.temp, 70))}
-        ${tile('Memory', s.ram_pct, '%', fmtBytes(num(s.ram_u) * 1048576) + ' of ' + fmtBytes(num(s.ram_t) * 1048576), lvl(num(s.ram_pct), 75, 85), spark(tr.ram, 85))}
-        ${tile('Load', String(s.load || '').split(' ')[0], '', '5 / 15 min: ' + String(s.load || '').split(' ').slice(1).join(' / '))}
-        ${s.power_w != null ? tile('Power', s.power_w, 'W', 'board only, not the drives') : ''}
-      </div>
-      <div class="group">
-        ${row('Throttling', thrNow ? 'now' : thrPast ? 'earlier since boot' : 'none', thrNow ? 'bad' : thrPast ? 'warn' : 'good', s.throttle_desc && s.throttle_desc !== 'none' ? s.throttle_desc : '')}
-        ${row('I/O wait', s.iowait + '%', num(s.iowait) > 50 ? 'bad' : '')}
-        ${row('Out-of-memory kills', s.oom === 'none' ? 'none' : s.oom_victims, s.oom === 'none' ? 'good' : 'bad')}
-        ${row('Zombie processes', s.zombies, num(s.zombies) > 5 ? 'bad' : '')}
-        ${s.input_v != null ? row('Power supply', s.input_v.toFixed(2) + ' V', s.input_v < 4.8 ? 'bad' : s.input_v < 4.95 ? 'warn' : 'good', s.input_v < 4.8 ? 'below 4.8 V: the Pi will under-volt' : '') : ''}
-        ${row('Swap used', s.swap + ' MiB')}
-        ${row('Crash log', s.crash_msg === 'none' ? 'clean' : s.crash_msg, s.crash_msg === 'none' ? 'good' : 'bad')}
-      </div>
-      <div class="sec"><span>Busiest processes</span></div>
-      <div class="group">${[['CPU', p.cpu_top], ['Memory', p.ram_top], ['Disk I/O', p.io_top]].map(([k, v]) => `<div class="row"><div class="k">${esc(k)}<small class="mono">${esc(String(v || 'none').trim().split(/\)\s+/).join(')  ·  '))}</small></div></div>`).join('')}</div>
-      <div class="sec"><span>Services</span><span>${m.pi.services.length - down} of ${m.pi.services.length} healthy</span></div>
-      ${svcList(m.pi.services)}
-      <div class="group" style="margin-top:8px">${row('Unhealthy containers', m.pi.docker.unhealthy || 'none', m.pi.docker.unhealthy && m.pi.docker.unhealthy !== 'none' ? 'bad' : 'good')}${row('Stopped containers', m.pi.docker.down || 'none', m.pi.docker.down && m.pi.docker.down !== 'none' ? 'warn' : 'good')}</div>`;
-  }
-
-  // Pi ⇄ VM diagram: the top arrow is what the Pi sees (WireGuard handshake + ping),
-  // the bottom arrow is the VM pinging the Pi back.
-  function linkHero(v, t) {
-    const piSide = t.up, vmSide = v.online ? v.tunnelOk : null;
-    const c1 = piSide ? COL.good : COL.bad, c2 = vmSide == null ? COL.off : vmSide ? COL.good : COL.bad;
-    const l1 = piSide ? (t.hs != null ? 'handshake ' + fmtAge(t.hs) + ' ago' : t.hsText || 'reachable') + (t.ms != null ? ' · ' + t.ms + ' ms' : '') : 'no reply from ' + v.name;
-    const l2 = vmSide == null ? 'VM not reporting' : vmSide ? 'ping ok' + (v.piMs != null ? ' · ' + v.piMs + ' ms' : '') : 'cannot reach the Pi';
-    const box = (x, label) => `<rect x="${x}" y="22" width="70" height="50" rx="10" fill="#171c1f" stroke="${COL.edge}"/><text x="${x + 35}" y="52" text-anchor="middle" font-size="14" font-weight="700">${esc(label)}</text>`;
-    const arrow = (y, dir, c, dashed) => {
-      const [a, b] = dir > 0 ? [80, 240] : [240, 80];
-      const head = dir > 0 ? `M${b - 7} ${y - 5} L${b} ${y} L${b - 7} ${y + 5}` : `M${b + 7} ${y - 5} L${b} ${y} L${b + 7} ${y + 5}`;
-      return `<line x1="${a}" y1="${y}" x2="${b}" y2="${y}" stroke="${c}" stroke-width="2" ${dashed ? 'stroke-dasharray="5 4"' : ''}/><path d="${head}" fill="none" stroke="${c}" stroke-width="2"/>`;
-    };
-    return `<div class="link-hero"><svg viewBox="0 0 320 94">
-      ${box(5, 'Pi 5')}${box(245, v.name)}
-      ${arrow(36, 1, c1, !piSide)}<text x="160" y="28" text-anchor="middle" font-size="11" fill="${piSide ? COL.sub : COL.bad}">${esc(l1)}</text>
-      ${arrow(60, -1, c2, !vmSide)}<text x="160" y="80" text-anchor="middle" font-size="11" fill="${vmSide === false ? COL.bad : COL.sub}">${esc(l2)}</text>
-    </svg></div>`;
+      stats([
+        stat('CPU temp', s.temp, '°C', 'fan level ' + (s.fan ?? '—'), lvl(num(s.temp), 70, 75), spark(tr.temp, 70)),
+        stat('Memory', s.ram_pct, '%', fmtBytes(num(s.ram_u) * 1048576) + ' of ' + fmtBytes(num(s.ram_t) * 1048576), lvl(num(s.ram_pct), 75, 85), spark(tr.ram, 85)),
+        stat('Load', load[0], '', '5 / 15 min: ' + load.slice(1).join(' / '), lvl(num(load[0]), 4, 6)),
+        s.power_w != null ? stat('Power', s.power_w, 'W', 'board only, not the drives') : '',
+      ]) +
+      list([
+        row('Throttling', thrNow ? 'now' : thrPast ? 'earlier since boot' : 'none', thrNow ? 'bad' : thrPast ? 'warn' : 'good', s.throttle_desc && s.throttle_desc !== 'none' ? s.throttle_desc : ''),
+        s.input_v != null ? row('Power supply', s.input_v.toFixed(2) + ' V', s.input_v < 4.8 ? 'bad' : s.input_v < 4.95 ? 'warn' : 'good', s.input_v < 4.8 ? 'below 4.8 V: the Pi will under-volt' : '') : '',
+        row('Out-of-memory kills', s.oom === 'none' ? 'none' : s.oom_victims, s.oom === 'none' ? 'good' : 'bad'),
+        row('Crash log', s.crash_msg === 'none' ? 'clean' : s.crash_msg, s.crash_msg === 'none' ? 'good' : 'bad'),
+        row('I/O wait', s.iowait + '%', lvl(num(s.iowait), 20, 50)),
+        row('Zombie processes', s.zombies, num(s.zombies) > 5 ? 'bad' : ''),
+        row('Swap used', s.swap + ' MiB'),
+      ]) +
+      sec('Busiest processes') +
+      list([['CPU', p.cpu_top], ['Memory', p.ram_top], ['Disk I/O', p.io_top]].map(([k, v]) => `<div class="row"><div class="k">${esc(k)}<small class="mono">${esc(String(v || 'none').trim().split(/\)\s+/).join(')  ·  '))}</small></div></div>`)) +
+      sec('Services', (svc.length - down) + ' of ' + svc.length + ' healthy') + svcList(svc) +
+      sec('Docker') +
+      list([
+        row('Unhealthy containers', m.pi.docker.unhealthy || 'none', m.pi.docker.unhealthy && m.pi.docker.unhealthy !== 'none' ? 'bad' : 'good'),
+        row('Stopped containers', m.pi.docker.down || 'none', m.pi.docker.down && m.pi.docker.down !== 'none' ? 'warn' : 'good'),
+      ]);
   }
 
   function vmSheet(v, m) {
     const t = m.tunnels[m.vms.indexOf(v)];
-    if (!v.online) return head('Oracle VM · ' + v.host, v.name, 'Offline', 'off') + alertsFor(v.id, m) + linkHero(v, t) + `<div class="note">Last good data ${esc(ago(v.meta?.fetched_at))}.</div>`;
-    const bad = m.alerts.filter(a => alertNode(a, m) === v.id && !a.muted).length || !t.up || !v.tunnelOk;
-    return head('Oracle VM · ' + v.host, v.name, bad ? (!t.up || !v.tunnelOk ? 'Tunnel down' : 'Needs attention') : 'Healthy', bad ? 'bad' : 'ok') +
-      alertsFor(v.id, m) +
-      '<div class="sec" style="margin-top:0"><span>Tunnel to the Pi</span></div>' + linkHero(v, t) +
-      `<div class="tiles">
-        ${tile('Memory', v.ram, '%', v.ram_u != null ? fmtBytes(v.ram_u * 1048576) + ' of ' + fmtBytes(v.ram_t * 1048576) : '', lvl(v.ram, 75, 85))}
-        ${tile('Disk', v.disk, '%', v.diskInfo ? String(v.diskInfo).split(' (')[0] : '', lvl(v.disk, 80, 90))}
-        ${tile('CPU steal', v.steal, '%', 'load ' + String(v.load || '').split(' ')[0], '', spark(v.stealTrend))}
-      </div>
-      <div class="group">
-        ${t.rate ? row('Tunnel traffic', '↓ ' + fmtRate(t.rate.tx_bps) + '  ↑ ' + fmtRate(t.rate.rx_bps), '', 'average since the last poll, from the Pi') : ''}
-        ${v.cache ? row('Stream cache hit rate', v.cache + '%', '', (v.hits || 0) + ' hits · ' + (v.misses || 0) + ' misses today') : ''}
-        ${row('Out-of-memory kills', v.oom === 'none' ? 'none' : v.oomVictims, v.oom === 'none' ? 'good' : 'bad')}
-        ${row('Uptime', shortUptime(v.uptime))}
-        ${t.endpoint ? row('Public endpoint', t.endpoint, 'dim') : ''}
-      </div>
-      <div class="sec"><span>Services</span></div>${svcList(v.services)}`;
+    const piSide = t.up, vmSide = v.online ? v.tunnelOk : null;
+    const hero = pairHero('Pi 5', v.name,
+      { c: piSide ? COL.good : COL.bad, dashed: !piSide, tc: piSide ? null : COL.bad, bps: t.rate?.tx_bps, busy: BUSY.tunnel,
+        label: piSide ? ['ping ' + (t.ms != null ? t.ms + ' ms' : 'ok'), t.rate ? fmtRate(t.rate.tx_bps) : ''].filter(Boolean).join(' · ') : 'no reply from ' + v.name },
+      { c: vmSide == null ? COL.off : vmSide ? COL.good : COL.bad, dashed: !vmSide, tc: vmSide === false ? COL.bad : null, bps: t.rate?.rx_bps, busy: BUSY.tunnel,
+        label: vmSide == null ? 'VM not reporting' : vmSide ? ['ping ' + (v.piMs != null ? v.piMs + ' ms' : 'ok'), t.rate ? fmtRate(t.rate.rx_bps) : ''].filter(Boolean).join(' · ') : 'cannot reach the Pi' },
+      t.rate ? 'WireGuard tunnel wg1 · ' + windowNote(m).toLowerCase() : 'WireGuard tunnel wg1');
+    if (!v.online) return head('Oracle VM · ' + v.host, v.name, 'Offline', 'off') + alertsFor(v.id, m) + hero + `<div class="note">Last good data ${esc(ago(v.meta?.fetched_at))}.</div>`;
+    const tunnelDown = !t.up || !v.tunnelOk;
+    const pill = tunnelDown ? ['Tunnel down', 'bad'] : alertPill(v.id, m, 'Healthy');
+    return head('Oracle VM · ' + v.host, v.name, pill[0], pill[1]) +
+      alertsFor(v.id, m) + hero +
+      stats([
+        stat('Memory', v.ram, '%', v.ram_u != null ? fmtBytes(v.ram_u * 1048576) + ' of ' + fmtBytes(v.ram_t * 1048576) : '', lvl(v.ram, 75, 85)),
+        stat('Disk', v.disk, '%', v.diskInfo ? String(v.diskInfo).split(' (')[0] : '', lvl(v.disk, 80, 90)),
+        stat('CPU steal', v.steal, '%', 'load ' + String(v.load || '').split(' ')[0], lvl(v.steal, 10, 25), spark(v.stealTrend)),
+      ]) +
+      list([
+        t.hs != null ? row('Last WireGuard handshake', fmtAge(t.hs) + ' ago', t.hs > 300 ? 'bad' : t.hs > 180 ? 'warn' : 'good', 'renews about every 2 min while the tunnel is up') : '',
+        v.cache != null ? (num(v.hits) || num(v.misses) ? row('Jellyfin cache hit rate', v.cache + '%', '', (v.hits || 0) + ' hits · ' + (v.misses || 0) + ' misses today')
+          : row('Jellyfin cache', 'no requests', 'dim', 'nothing streamed through this VM today')) : '',
+        row('Out-of-memory kills', v.oom === 'none' ? 'none' : v.oomVictims, v.oom === 'none' ? 'good' : 'bad'),
+        row('Uptime', shortUptime(v.uptime)),
+        t.endpoint ? row('Public endpoint', t.endpoint, 'dim') : '',
+      ]) +
+      sec('Services') + svcList(v.services);
   }
 
   function diskSheet(dk, m) {
-    const id = 'disk:' + dk.id;
+    const id = 'disk:' + dk.id, short = dk.label.replace(' HDD', '');
     const free = dk.size_bytes != null && dk.used_bytes != null ? dk.size_bytes - dk.used_bytes : null;
     const pill = !dk.online ? ['Offline', 'bad'] : dk.pct >= 90 ? ['Nearly full', 'bad'] : dk.pct >= 80 ? ['Filling up', 'warn'] : dk.smart !== 'ok' ? ['SMART warning', 'bad'] : ['Healthy', 'ok'];
+    const io = (verb, bps) => dk.rd == null ? 'measuring…' : bps >= BUSY.disk ? verb + ' ' + fmtRate(bps) : 'quiet · ' + fmtRate(bps);
+    const arrow = bps => dk.online ? { c: COL.good, bps, busy: BUSY.disk, tc: bps >= BUSY.disk ? COL.fg : null } : { c: COL.bad, dashed: true, tc: COL.bad };
+    const hero = pairHero('Pi 5', short,
+      { ...arrow(dk.wr), label: dk.online ? io('writing', dk.wr) : 'drive offline' },
+      { ...arrow(dk.rd), label: dk.online ? io('reading', dk.rd) : 'drive offline' },
+      dk.rd != null ? windowNote(m) + (dk.id === 'boot' ? ' · the OS and every container live on this drive' : '') : 'Read and write rates appear after two readings');
+    const usbCls = !dk.usb_mbps ? 'bad' : dk.usb_mbps < 5000 ? 'warn' : 'good';
     return head('Drive on the Pi', dk.label, pill[0], pill[1]) + alertsFor(id, m) +
       `<div class="cap"><div class="big"><b>${esc(dk.pct ?? '—')}%</b><span>${free != null ? esc(fmtBytes(free)) + ' free' : ''}</span></div>
-        ${bar(dk.pct, 80, 90)}<div class="bar-l"><span>${dk.used_bytes != null ? esc(fmtBytes(dk.used_bytes)) + ' used' : ''}</span><span>${dk.size_bytes != null ? esc(fmtBytes(dk.size_bytes)) : ''} · alert at 90%</span></div></div>
-      <div class="tiles">${tile('Reading · MB/s', dk.read_mbs ?? '—', '', 'right now')}${tile('Writing · MB/s', dk.write_mbs ?? '—', '', 'right now')}${tile('Temperature', dk.temp_c ?? '—', dk.temp_c != null ? '°C' : '', dk.temp_c == null ? 'not reported by this drive' : dk.temp_c >= 55 ? 'hot for a hard drive' : 'from SMART', lvl(dk.temp_c, 50, 55))}</div>
-      <div class="group">
-        ${row('USB link', dk.usb_mbps ? (dk.usb_mbps >= 5000 ? dk.usb_mbps / 1000 + ' Gbps' : dk.usb_mbps + ' Mbps') : 'offline', dk.usb_mbps ? (dk.usb_mbps < 5000 ? 'warn' : '') : 'bad', dk.usb_driver ? 'driver ' + dk.usb_driver + (dk.usb_driver === 'uas' ? ' (fast)' : '') : '')}
-        ${row('SMART', dk.smart === 'ok' ? 'no problems' : dk.smart, dk.smart === 'ok' ? 'good' : 'bad')}
-        ${dk.id === 'boot' ? row('Lifetime writes', m.pi.st.boot_tbw || '—', 'dim') + row('Root filesystem', m.pi.st.filesys === 'RW' ? 'read-write' : m.pi.st.filesys, m.pi.st.filesys === 'RW' ? 'good' : 'bad') + row('Inodes used', m.pi.st.inodes + '%', num(m.pi.st.inodes) >= 90 ? 'bad' : '') : ''}
-      </div>`;
+        ${bar(dk.pct, 80, 90)}<div class="bar-l"><span>${dk.used_bytes != null ? esc(fmtBytes(dk.used_bytes)) + ' used' : ''}</span><span>${dk.size_bytes != null ? esc(fmtBytes(dk.size_bytes)) : ''} · alert at 90%</span></div></div>` +
+      hero +
+      list([
+        row('Temperature', dk.temp_c != null ? dk.temp_c + ' °C' : 'not reported', dk.temp_c == null ? 'dim' : lvl(dk.temp_c, 50, 55) || 'good', dk.temp_c == null ? 'this drive’s USB adapter does not pass it through' : dk.temp_c >= 55 ? 'hot for a hard drive' : 'from SMART'),
+        row('SMART', dk.smart === 'ok' ? 'no problems' : dk.smart, dk.smart === 'ok' ? 'good' : 'bad'),
+        row('USB link', dk.usb_mbps ? (dk.usb_mbps >= 5000 ? dk.usb_mbps / 1000 + ' Gbps' : dk.usb_mbps + ' Mbps') : 'offline', usbCls, dk.usb_driver ? 'driver ' + dk.usb_driver + (dk.usb_driver === 'uas' ? ' (fast)' : '') : ''),
+        dk.id === 'boot' ? row('Root filesystem', m.pi.st.filesys === 'RW' ? 'read-write' : m.pi.st.filesys, m.pi.st.filesys === 'RW' ? 'good' : 'bad') : '',
+        dk.id === 'boot' ? row('Inodes used', m.pi.st.inodes + '%', lvl(num(m.pi.st.inodes), 80, 90)) : '',
+        dk.id === 'boot' ? row('Lifetime writes', m.pi.st.boot_tbw || '—', 'dim') : '',
+      ]);
   }
 
   function netSheet(m) {
@@ -887,60 +1000,73 @@ function clientMain() {
     const v6 = !mon ? ok(n.ip6, 'up', 'down') : mon.stale ? ['monitor stale', 'warn'] : ok(mon.state === 'up', 'up', 'down');
     const tr = n.traffic;
     const bad = !n.ip4 || !n.dns4 || !n.dns6 || v6[1] !== 'good';
+    const io = (verb, bps) => bps == null ? 'measuring…' : verb + ' ' + fmtRate(bps);
+    const arrow = bps => n.ip4 ? { c: COL.good, bps, busy: BUSY.wan } : { c: COL.bad, dashed: true, tc: COL.bad };
     return head('Checked from the Pi', 'Internet', bad ? 'Problem' : 'Connected', bad ? 'bad' : 'ok') + alertsFor('net', m) +
-      `<div class="tiles">
-        ${tile('IPv4', n.ip4 ? '✓' : '✗', '', n.ms != null ? n.ms + ' ms to 1.1.1.1' : '', n.ip4 ? 'good' : 'bad')}
-        ${tile('IPv6', v6[1] === 'good' ? '✓' : '✗', '', mon?.since ? (mon.state === 'up' ? 'up' : 'down') + ' since ' + istTime.format(mon.since * 1000) : v6[0], v6[1])}
-        ${tile('DNS', n.dns4 && n.dns6 ? '✓' : '✗', '', 'v4 ' + (n.dns4 ? 'ok' : 'failing') + ' · v6 ' + (n.dns6 ? 'ok' : 'failing'), n.dns4 && n.dns6 ? 'good' : 'bad')}
-      </div>
-      <div class="sec"><span>IPv6 from Cloudflare, last 24 h</span><span>${outages(mon)} outage${outages(mon) === 1 ? '' : 's'}</span></div>
-      ${ipv6Chart(mon, 34)}
-      <div class="sec"><span>Traffic</span></div>
-      <div class="group">${tr ? row('Today', '↓ ' + tr.today.rx + '  ↑ ' + tr.today.tx) + row('This month', '↓ ' + tr.month.rx + '  ↑ ' + tr.month.tx) : row('Today', n.trafficText || '—')}</div>`;
+      pairHero('Pi 5', 'Internet', { ...arrow(n.up), label: n.ip4 ? io('upload', n.up) : 'no IPv4' }, { ...arrow(n.down), label: n.ip4 ? io('download', n.down) : 'no IPv4' },
+        n.down != null ? windowNote(m) + ' · includes the VM tunnels and streams' : 'Rates appear after two readings') +
+      stats([
+        stat('IPv4', n.ip4 ? '✓' : '✗', '', n.ms != null ? n.ms + ' ms to 1.1.1.1' : '', n.ip4 ? 'good' : 'bad'),
+        stat('IPv6', v6[1] === 'good' ? '✓' : '✗', '', mon?.since ? (mon.state === 'up' ? 'up' : 'down') + ' since ' + istTime.format(mon.since * 1000) : v6[0], v6[1]),
+        stat('DNS', n.dns4 && n.dns6 ? '✓' : '✗', '', 'v4 ' + (n.dns4 ? 'ok' : 'failing') + ' · v6 ' + (n.dns6 ? 'ok' : 'failing'), n.dns4 && n.dns6 ? 'good' : 'bad'),
+      ]) +
+      sec('IPv6 from Cloudflare, last 24 h', outages(mon) + ' outage' + (outages(mon) === 1 ? '' : 's')) +
+      `<div style="margin-top:8px">${ipv6Chart(mon, 34)}</div>` +
+      sec('Traffic') +
+      list(tr ? [row('Today', '↓ ' + tr.today.rx + '  ↑ ' + tr.today.tx), row('This month', '↓ ' + tr.month.rx + '  ↑ ' + tr.month.tx)] : [row('Today', n.trafficText || '—')]);
   }
 
   function vpnSheet(m) {
-    const on = m.vpn.filter(c => c.online).length;
+    const on = m.vpn.filter(c => c.online).length, r = m.vpnRate;
     return head('WireGuard on wg0', 'PiVPN', on + ' of ' + m.vpn.length + ' connected', on ? 'ok' : 'off') + alertsFor('vpn', m) +
-      (m.vpn.length ? `<div class="group">${m.vpn.map(c => `<div class="row"><span class="dot ${c.online ? '' : 'off'}"></span><div class="k">${esc(c.name)}<small>${c.online ? 'connected now' : c.last_seen ? 'last seen ' + esc(c.last_seen) : 'never connected'}${c.ip ? ' · ' + esc(c.ip) : ''}</small></div><div class="v dim">↓ ${esc(c.rx)} ↑ ${esc(c.tx)}</div></div>`).join('')}</div>`
-        : '<div class="note">No PiVPN clients configured.</div>') +
-      '<div class="note">“Connected” means a WireGuard handshake in the last 3 minutes.</div>';
+      stats([
+        stat('Connected now', on, 'of ' + m.vpn.length, 'handshake in the last 3 min', on ? 'good' : ''),
+        stat('Traffic', r.rx == null ? '—' : fmtRate((r.rx || 0) + (r.tx || 0)), '', r.rx == null ? 'after two readings' : windowNote(m).replace('Averages over', 'average,')),
+      ]) +
+      sec('Clients') +
+      (m.vpn.length ? list(m.vpn.map(c => `<div class="row"><span class="dot ${c.online ? '' : 'off'}"></span><div class="k">${esc(c.name)}<small>${c.online ? 'connected now' : c.last_seen ? 'last seen ' + esc(c.last_seen) : 'never connected'}${c.ip ? ' · ' + esc(c.ip) : ''}</small></div><div class="v dim">↓ ${esc(c.rx)} ↑ ${esc(c.tx)}</div></div>`))
+        : '<div class="note">No PiVPN clients configured.</div>');
   }
 
   function tsSheet(m) {
     const t = m.ts, run = t.state === 'Running', p = t.peers;
     const [ip, host] = String(t.self || '').split(' ');
     return head('Mesh VPN', 'Tailscale', run ? 'Running' : (t.state || 'Offline'), run ? 'ok' : 'bad') + alertsFor('ts', m) +
-      `<div class="tiles">${tile('Peers online', p ? p.online : '—', p ? 'of ' + p.total : '', '', p && p.online ? 'good' : '')}${tile('State', run ? 'up' : 'down', '', t.state || '', run ? 'good' : 'bad')}</div>
-      <div class="group">${row('This device', host || '—')}${row('Tailscale address', ip && ip !== 'OFFLINE' ? ip : '—', 'dim')}</div>`;
+      stats([
+        stat('State', run ? 'up' : 'down', '', t.state || '', run ? 'good' : 'bad'),
+        stat('Peers online', p ? p.online : '—', p ? 'of ' + p.total : '', p && !p.online ? 'none right now' : ''),
+      ]) +
+      list([row('This device', host || '—'), row('Tailscale address', ip && ip !== 'OFFLINE' ? ip : '—', 'dim'),
+        t.rx != null ? row('Traffic', fmtRate((t.rx || 0) + (t.tx || 0)), '', windowNote(m)) : '']);
   }
 
   function muteSheet(m) {
     const count = c => m.alerts.filter(a => a.cat === c).length;
-    return `<div class="grab"></div><div class="sh-head"><div class="ttl"><div class="eyebrow">Slack</div><h2>Notifications</h2></div><button class="x" data-close aria-label="Close">${X}</button></div>
-      <div class="group">${CATS.map(([c, name, desc]) => `<div class="row"><div class="k">${esc(name)}${count(c) ? ` <span style="color:${m.mutes[c] ? 'var(--sub)' : 'var(--bad)'};font-size:12px">· ${count(c)} ${m.mutes[c] ? 'muted' : 'active'}</span>` : ''}<small>${esc(desc)}</small></div>${sw(c, !!m.mutes[c])}</div>`).join('')}</div>
-      <p class="note">A muted category stops Slack messages for it. Its alerts still show on this page, greyed out, so nothing is hidden. The setting is shared by every device.</p>`;
+    return head('Slack', 'Notifications', null, null, 'Done') +
+      list(CATS.map(([c, name, desc]) => `<div class="row"><div class="k">${esc(name)}${count(c) ? ` <span style="color:${m.mutes[c] ? 'var(--warn)' : 'var(--bad)'};font-size:12px">· ${count(c)} ${m.mutes[c] ? 'muted' : 'active'}</span>` : ''}<small>${esc(desc)}</small></div>${sw(c, !!m.mutes[c])}</div>`)) +
+      '<p class="note">A muted category stops Slack messages for it. Its alerts stay on this page in amber, so nothing is hidden. The setting is shared by every device.</p>';
   }
 
   function authSheet() {
-    return `<div class="grab"></div><div class="sh-head"><div class="ttl"><div class="eyebrow">Admin</div><h2>Sign in</h2></div><button class="x" data-close aria-label="Close">${X}</button></div>
-      <form class="auth" id="auth"><label>User<input name="u" autocomplete="username" required></label><label>Password<input name="p" type="password" autocomplete="current-password" required></label>
+    return head('Admin', 'Sign in', null, null, 'Cancel') +
+      `<form class="auth" id="auth"><label>User<input name="u" autocomplete="username" required></label><label>Password<input name="p" type="password" autocomplete="current-password" required></label>
       <div class="err" id="auth-err">${esc(state.authErr || '')}</div><button class="primary">Continue</button></form>
       <p class="note">Needed to refresh now or change notifications. Kept for this tab only.</p>`;
   }
 
-  function sheetHtml(m) {
-    if (state.sheet === 'auth') return authSheet();
-    if (state.sheet === 'mutes') return muteSheet(m);
+  function sheetHtml(m, ns) {
+    if (state.auth) return authSheet();
     const id = state.sel;
     if (!id) return '';
-    if (id === 'pi5') return piSheet(m);
-    if (id === 'net') return netSheet(m);
-    if (id === 'vpn') return vpnSheet(m);
-    if (id === 'ts') return tsSheet(m);
-    if (id.startsWith('disk:')) { const dk = m.disks.find(x => 'disk:' + x.id === id); return dk ? diskSheet(dk, m) : ''; }
-    const v = m.vms.find(x => x.id === id);
-    return v ? vmSheet(v, m) : '';
+    if (id === 'notifications') return muteSheet(m);
+    let html = '';
+    if (id === 'pi5') html = piSheet(m);
+    else if (id === 'net') html = netSheet(m);
+    else if (id === 'vpn') html = vpnSheet(m);
+    else if (id === 'ts') html = tsSheet(m);
+    else if (id.startsWith('disk:')) { const dk = m.disks.find(x => 'disk:' + x.id === id); html = dk ? diskSheet(dk, m) : ''; }
+    else { const v = m.vms.find(x => x.id === id); html = v ? vmSheet(v, m) : ''; }
+    return html ? html + pager(id, ns) : '';
   }
 
   // ---------- page ----------
@@ -954,58 +1080,102 @@ function clientMain() {
   function render() {
     const d = state.data;
     if (!d) return;
+    clearTimeout(slideOut.t);
     const m = model(d);
     const ns = nodes(m);
-    const live = m.alerts.filter(a => !a.muted);
+    const live = m.alerts.filter(a => !a.muted), mutedAlerts = m.alerts.length - live.length;
     const mutedCount = Object.values(m.mutes).filter(Boolean).length;
     const newest = newestFetch(d);
     const staleMin = newest ? (Date.now() - new Date(newest)) / 60000 : Infinity;
     const machines = 1 + m.vms.length;
-    const open = narrow() && !!(state.sheet || state.sel);
+    const key = state.auth ? 'auth' : state.sel;
+    const open = narrow() && !!key;
     const prevSheet = document.querySelector('.sheet');
-    const keepScroll = prevSheet && state.lastKey === (state.sheet || state.sel) ? prevSheet.scrollTop : 0;
+    const keepScroll = prevSheet && state.lastKey === key ? prevSheet.scrollTop : 0;
     const animate = open && !state.wasOpen;
-    state.wasOpen = open; state.lastKey = state.sheet || state.sel;
+    const focusAuth = state.auth && state.lastKey !== 'auth';
+    state.wasOpen = open; state.lastKey = key;
+    const title = live.length ? `<em>${live.length} problem${live.length > 1 ? 's' : ''}</em> across ${machines} machines`
+      : mutedAlerts ? `<span class="mu">${mutedAlerts} muted problem${mutedAlerts > 1 ? 's' : ''}</span> on ${machines} machines`
+      : `<span class="ok">All clear</span> on ${machines} machines`;
 
     $('app').innerHTML = `
-      <header><div><h1>${live.length ? `<em>${live.length} problem${live.length > 1 ? 's' : ''}</em> across ${machines} machines` : `<span class="ok">All clear</span> on ${machines} machines`}</h1>
+      <header><div><h1>${title}</h1>
         <div class="updated ${staleMin > 30 ? 'stale' : ''}">Updated ${esc(newest ? ago(newest) : 'never')}${newest ? ' · ' + esc(ist.format(new Date(newest))) : ''}</div></div>
         <div class="hbtns"><button class="ibtn" data-mutes aria-label="Notifications">${BELL}${mutedCount ? `<span class="badge">${mutedCount}</span>` : ''}</button>
         <button class="ibtn ${state.busy ? 'busy' : ''}" data-sync aria-label="Refresh now">${SYNC}</button></div></header>
       <div>
-        <div class="chips">${m.alerts.length ? m.alerts.map(a => `<button class="chip ${a.muted ? 'muted' : ''}" data-open="${esc(alertNode(a, m))}"><b>${esc((m.vms.find(v => v.host === a.host) || {}).name || a.host)}</b>${esc(a.text)}${a.muted ? ' · muted' : ''}</button>`).join('')
+        <div class="chips">${m.alerts.length ? m.alerts.map(a => `<button class="chip ${a.muted ? 'muted' : ''}" data-open="${esc(alertNode(a, m))}"><b>${esc((m.vms.find(v => v.host === a.host) || {}).name || a.host)}</b>${esc(a.text)}${a.muted ? '<i>muted</i>' : ''}</button>`).join('')
           : '<span class="chip clear">No active alerts</span>'}</div>
         ${hub(m, ns)}
-        <div class="hint">Tap anything for details · moving dots show live traffic</div>
+        <div class="hint">Tap anything for details. Dots travel the way data is flowing.</div>
         <div class="legend">
-          <span><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="${COL.link}" stroke-width="2"/></svg>connected</span>
+          <span><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="${COL.up}" stroke-width="2"/></svg>connected</span>
           <span><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="${COL.bad}" stroke-width="2" stroke-dasharray="5 4"/></svg>down</span>
-          <span><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="${COL.link}" stroke-width="4.5"/></svg>busy drive</span>
+          <span><svg width="30" height="8"><line x1="0" y1="4" x2="30" y2="4" stroke="${COL.up}" stroke-width="2"/><circle cx="9" cy="4" r="2.6" fill="${COL.pkt}"/><circle cx="21" cy="4" r="2.6" fill="${COL.pkt}"/></svg>data moving</span>
         </div>
         <div class="strip" data-open="net"><div class="t"><b>IPv6, last 24 hours</b><span>${m.net.mon ? (m.net.mon.stale ? 'monitor stale' : (m.net.mon.state === 'up' ? 'up' : 'down') + (m.net.mon.since ? ' since ' + esc(istTime.format(m.net.mon.since * 1000)) : '')) + ' · ' + outages(m.net.mon) + ' outages' : ''}</span></div>${ipv6Chart(m.net.mon)}</div>
       </div>
-      <div class="scrim ${open && !animate ? 'open' : ''}" data-close></div>
-      <aside class="sheet ${open && !animate ? 'open' : ''}" aria-live="polite">${sheetHtml(m)}</aside>
+      <aside class="sheet ${open && !animate ? 'open' : ''}" aria-label="Details">${sheetHtml(m, ns)}</aside>
       ${state.toast ? `<div class="toast">${esc(state.toast)}</div>` : ''}`;
 
     const sh = document.querySelector('.sheet');
     if (sh && keepScroll) sh.scrollTop = keepScroll;
     if (animate) requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!narrow() || !(state.auth || state.sel)) return;   // closed again before the frame
       document.querySelector('.sheet')?.classList.add('open');
-      document.querySelector('.scrim')?.classList.add('open');
+      document.querySelector('.sheet .back')?.focus({ preventScroll: true });
     }));
-    if (state.sheet === 'auth') { const f = $('auth'); f.u.focus(); }
+    if (focusAuth) $('auth')?.u.focus();
   }
 
-  function openSel(id) { state.sel = id; state.sheet = null; render(); }
-  function closeSheet() { state.sheet = null; state.sel = narrow() ? null : 'pi5'; state.authErr = ''; render(); }
-  function toast(msg) { state.toast = msg; render(); clearTimeout(toast.t); toast.t = setTimeout(() => { state.toast = ''; render(); }, 3500); }
+  // ---------- navigation ----------
+  // The selected item lives in the URL hash (#vm2, #disk:wd, #notifications). On a phone,
+  // opening details pushes a history entry, so the browser's back gesture or button returns
+  // to the map; moving between items replaces it, so one back is always enough.
+  const routeId = () => decodeURIComponent(location.hash.slice(1)) || null;
+  const baseUrl = () => location.pathname + location.search;
+
+  function go(id) {
+    if (id === 'notifications' && state.sel !== 'notifications') state.prevSel = state.sel;
+    const url = baseUrl() + '#' + encodeURIComponent(id);
+    if (narrow() && !state.sel) { history.pushState(null, '', url); state.pushed = true; }
+    else history.replaceState(null, '', url);
+    state.sel = id; state.auth = false; render();
+  }
+
+  // Phone: slide the details away, then drop them from the page.
+  function slideOut() {
+    const sh = document.querySelector('.sheet');
+    state.wasOpen = false;
+    if (sh && sh.classList.contains('open')) { sh.classList.remove('open'); clearTimeout(slideOut.t); slideOut.t = setTimeout(render, 320); }
+    else render();
+  }
+
+  function back() {
+    if (state.auth) return cancelAuth();
+    if (!narrow()) {
+      const to = state.sel === 'notifications' ? (state.prevSel || 'pi5') : 'pi5';
+      history.replaceState(null, '', baseUrl() + (to === 'pi5' ? '' : '#' + encodeURIComponent(to)));
+      state.sel = to; return render();
+    }
+    if (state.pushed) { history.back(); return; }   // popstate slides the screen out
+    history.replaceState(null, '', baseUrl());
+    state.sel = null; slideOut();
+  }
+
+  function cancelAuth() {
+    state.auth = false; state.pending = null; state.authErr = '';
+    if (narrow() && !state.sel) slideOut(); else render();
+  }
+
+  function toast(msg) { state.toast = msg; render(); clearTimeout(toast.t); toast.t = setTimeout(() => { state.toast = ''; if (!state.auth) render(); }, 3500); }
 
   // ---------- network ----------
   function needAuth(then) {
     state.authErr = state.triedCreds ? 'Wrong user or password' : '';
     state.triedCreds = false;
-    state.pending = then; state.prevSheet = state.sheet; state.sheet = 'auth'; render();
+    state.pending = then; state.auth = true; render();
   }
 
   async function authed(url, opts) {
@@ -1021,7 +1191,7 @@ function clientMain() {
       const res = await fetch('/api/data', { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       state.data = await res.json();
-      render();
+      if (!state.auth) render();   // never re-render under a half-typed password
     } catch (err) {
       if (state.data) toast('Could not reach the dashboard (' + err.message + ')');
       else $('app').innerHTML = '<div class="loading">Could not load data: ' + esc(err.message) + '</div>';
@@ -1053,36 +1223,49 @@ function clientMain() {
 
   // ---------- events ----------
   document.addEventListener('click', e => {
-    const t = e.target.closest('[data-open],[data-close],[data-mute],[data-mutes],[data-sync]');
+    const t = e.target.closest('[data-open],[data-back],[data-mute],[data-mutes],[data-sync]');
     if (!t) return;
     if (t.hasAttribute('data-mute')) { const on = t.getAttribute('aria-checked') !== 'true'; t.setAttribute('aria-checked', on); setMute(t.dataset.mute, on); }
-    else if (t.hasAttribute('data-open')) openSel(t.dataset.open);
-    else if (t.hasAttribute('data-close')) closeSheet();
-    else if (t.hasAttribute('data-mutes')) { state.sheet = 'mutes'; render(); }
+    else if (t.hasAttribute('data-open')) go(t.dataset.open);
+    else if (t.hasAttribute('data-back')) back();
+    else if (t.hasAttribute('data-mutes')) go('notifications');
     else if (t.hasAttribute('data-sync')) sync();
   });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && (state.sheet || (narrow() && state.sel))) closeSheet();
+    if (e.key === 'Escape' && (state.auth || (narrow() && state.sel) || state.sel === 'notifications')) back();
     const n = e.target.closest && e.target.closest('g[data-open]');
-    if (n && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openSel(n.dataset.open); }
+    if (n && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); go(n.dataset.open); }
   });
   document.addEventListener('submit', e => {
     if (e.target.id !== 'auth') return;
     e.preventDefault();
     const f = e.target;
     state.creds = 'Basic ' + btoa(f.u.value + ':' + f.p.value);
-    state.sheet = state.prevSheet || null; state.authErr = '';
+    state.auth = false; state.authErr = '';
     const next = state.pending; state.pending = null;
-    render();
+    if (narrow() && !state.sel) slideOut(); else render();
     state.triedCreds = true;
     if (next) next();
   });
+  window.addEventListener('popstate', () => {
+    const id = routeId();
+    state.auth = false; state.pending = null;
+    if (!narrow()) { state.sel = id || 'pi5'; return render(); }
+    state.pushed = !!id;
+    if (id) { state.sel = id; render(); } else { state.sel = null; slideOut(); }
+  });
   let wasNarrow = narrow();
-  window.addEventListener('resize', () => { if (narrow() !== wasNarrow) { wasNarrow = narrow(); if (!wasNarrow && !state.sel) state.sel = 'pi5'; render(); } });
+  window.addEventListener('resize', () => {
+    if (narrow() === wasNarrow) return;
+    wasNarrow = narrow();
+    if (!wasNarrow && !state.sel) state.sel = 'pi5';
+    if (wasNarrow && !routeId()) state.sel = null;
+    render();
+  });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 
-  state.sel = narrow() ? null : 'pi5';
+  state.sel = routeId() || (narrow() ? null : 'pi5');
   load();
   setInterval(() => { if (!document.hidden) load(); }, 60000);
-  setInterval(() => { if (!document.hidden && state.data && !state.sheet) render(); }, 30000);
+  setInterval(() => { if (!document.hidden && state.data && !state.auth) render(); }, 30000);
 }

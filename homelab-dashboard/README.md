@@ -7,9 +7,9 @@ Built for a phone first.
 
 <p>
   <img src="docs/screenshots/mobile-hub.jpg" alt="Phone: hub map with a broken VM2 tunnel and a nearly full WD drive" width="260">
-  <img src="docs/screenshots/mobile-vm-detail.jpg" alt="Phone: VM2 detail sheet showing which direction of the tunnel failed" width="260">
+  <img src="docs/screenshots/mobile-vm-detail.jpg" alt="Phone: VM2 details screen showing which direction of the tunnel failed" width="260">
 </p>
-<img src="docs/screenshots/desktop.jpg" alt="Laptop: hub map with the detail panel on the right" width="760">
+<img src="docs/screenshots/desktop.jpg" alt="Laptop: hub map with the WD drive's details in the right-hand column" width="760">
 
 It is the read side of a small NOC: each node runs a bash health script that emits JSON, the Worker
 aggregates them at the edge, and Slack gets the alerts.
@@ -17,15 +17,31 @@ aggregates them at the edge, and Slack gets the alerts.
 ## Features
 
 - **Hub map** — the Pi 5 sits in the centre with a memory ring; ten spokes run to the Internet, PiVPN,
-  VM1–VM4, Tailscale and the three USB drives. A working link is grey with moving dots, a broken one is a
-  red dashed line with a ✕, an offline host is a grey dashed line. Drive spokes get thicker and their
-  dots faster with live read/write throughput.
-- **Tap for details** — every node opens a detail sheet (a bottom sheet on phones, a side panel on
-  laptops): stat tiles with trend lines, grouped lists, and the alerts that belong to that node.
+  VM1–VM4, Tailscale and the three USB drives. A working link is green, a broken one is a red dashed line
+  with a ✕, an offline host is a grey dashed line.
+- **Dots are real traffic** — dots move along a spoke only while data is flowing, in the direction it
+  flows: into the Pi in one lane (drive reads, downloads, data a VM sends), out in the other (drive writes,
+  uploads, streams to a VM). More and faster dots mean a higher rate. Rates are averages since the previous
+  poll, from cumulative byte counters (`/proc/diskstats`, interface and WireGuard counters), with a floor
+  below which a link counts as quiet (drives 0.5 MB/s, internet 25 KB/s, tunnels and VPNs 2 KB/s). The
+  1-second `iostat` sample is no longer used for the map: it was taken while the health script itself
+  was reading from the boot SSD, which made that drive look busy all the time.
+- **Details** — every node opens its details. On a phone they slide in as their own screen with a
+  "‹ Map" back button; the phone's back gesture or button works too, and Previous / Next buttons step
+  through the map without going back. On a laptop they sit in a column beside the map and simply follow
+  what is selected (no close button: there is nothing to close). Each screen starts with the link that
+  node stands for, drawn like the map (Pi ⇄ VM, Pi ⇄ drive, Pi ⇄ internet, with live dots and rates),
+  then key numbers and a flat list. The selection is in the URL (`#vm2`, `#disk:wd`, `#notifications`),
+  so a link opens straight to it.
+- **Colours mean one thing each** — green: working (an `active` service, a `ran ok` one-shot unit, a
+  link that is up); amber: needs a look or is muted (a service that logged an error in the last hour,
+  a muted alert, a value past its warning level); red: broken and notifying; grey: off on purpose or
+  idle (a disabled unit). Plain measurements stay neutral until they cross a threshold. Node values on the
+  map follow the same thresholds (VM RAM 75/85 %, drive fill 80/90 %, Pi temperature 70/75 °C).
 - **Both directions of every tunnel** — the VM sheet draws Pi → VM (WireGuard handshake age and ping
   latency) and VM → Pi (the VM's own ping and latency) separately, so you can tell which side broke.
   The tunnel's average throughput since the previous poll comes from the WireGuard byte counters.
-- **Drives** — capacity bar with used/free bytes and the 90 % alert line, live read/write MB/s,
+- **Drives** — capacity bar with used/free bytes and the 90 % alert line, average read/write rates,
   temperature from SMART (the boot SSD's USB bridge does not report one), USB link speed and driver
   (`uas` vs `usb-storage`), SMART status. The hub node shows fill level and temperature.
 - **Pi power** — board power draw in watts (sum of the Pi 5 PMIC rails; the USB drives are powered
@@ -35,8 +51,9 @@ aggregates them at the edge, and Slack gets the alerts.
 - **PiVPN and Tailscale** — each PiVPN client with online state (handshake in the last 3 minutes), last
   seen and data used; Tailscale state and peers online.
 - **Notifications** — the bell opens one switch per alert category (machine unreachable, compute,
-  storage, network, services). Every alert in a detail sheet also has a switch for its category. Muting
-  stops Slack messages for that category; the alerts stay visible on the page, greyed out. The setting is
+  storage, network, services). Every alert in a details screen also has a switch for its category. Muting
+  stops Slack messages for that category; the alerts stay on the page in amber, and the headline reads
+  "N muted problems" instead of "All clear" while any remain. The setting is
   stored in D1 and shared by every device, and `uptime-monitor` reads the same row, so muting *network*
   also silences its IPv6 Slack alerts.
 - **Refresh now** — polls every host immediately (admin sign-in). The page also reloads the cached
@@ -59,13 +76,16 @@ aggregates them at the edge, and Slack gets the alerts.
 
 | Action | What happens |
 |---|---|
-| Tap a node on the map | Opens its detail sheet |
+| Tap a node on the map | Opens its details (phone: a screen of its own; laptop: the right-hand column) |
 | Tap an alert chip | Opens the node the alert belongs to |
+| "‹ Map", back gesture or Esc (phone) | Returns to the map |
+| Previous / Next (phone, bottom of details) | Steps to the neighbouring node without going back |
 | Bell (top right) | Notification switches per category; the badge counts muted categories |
 | Switch inside an alert card | Mutes / unmutes that alert's category |
 | Refresh (top right) | Polls all hosts now; asks for the admin user and password once per tab |
-| Tap the IPv6 strip | Opens the Internet sheet |
-| Esc, ✕, or tap outside (phone) | Closes the sheet |
+| Tap the IPv6 strip | Opens the Internet details |
+| Done (laptop, Notifications) | Returns to the node you were on |
+| `…/#vm2`, `…/#disk:wd` | Opens straight to that node's details |
 
 ## Architecture
 
@@ -141,9 +161,9 @@ Deploying a change (keep the config folders untouched and at mode `600`):
 
 ```bash
 # Pi: back up, copy, check
-ssh pi5 'cp ~/scripts/health.sh ~/scripts/health.sh_backup'
+ssh pi5 'cp -p ~/scripts/health.sh ~/scripts/health.sh.pre-<change>'
 scp scripts/pi5/health.sh pi5:~/scripts/health.sh
-ssh pi5 '~/scripts/health.sh --json | jq .system'
+ssh pi5 'curl -s localhost:2000 | jq "{system: (.system != null), counters: (.counters | length)}"'
 
 # VMs: the Pi reaches them over wg1 with ~/scripts/vm_tool.sh
 scp scripts/vm/vm_health.sh pi5:/tmp/vm_health.sh
@@ -168,7 +188,9 @@ deploy.
 
 `no_bundle = true` is required: wrangler's bundler wraps functions in a `__name()` helper, and the
 browser code (`clientMain`) is copied into the page with `toString()`, so a bundled build fails in the
-browser with `__name is not defined`.
+browser with `__name is not defined`. Pair it with `find_additional_modules = false`: with `no_bundle`
+wrangler otherwise uploads every `.html` and `.sql` file in the folder (the design mock-ups, the schema)
+as extra modules.
 
 ## Deploying without wrangler
 
@@ -238,7 +260,7 @@ journal lines and process names can't produce invalid JSON. Fields the UI reads 
 | `network.dns4` / `dns6` / `ipv4` / `ipv6` | Pi | `✓` / `✗`; any `✗` turns the Internet node red |
 | `network.tailscale_state` | Pi | Tailscale `BackendState`; anything but `Running` is an error |
 | `system.throttle` / `throttle_desc` | Pi | Raw `get_throttled`; bits 0–3 (now) are red, bits 16–19 (since boot) amber |
-| `system.iowait`, `io_speeds.*` | Pi | Last-second `iostat -y` sample, not the since-boot average |
+| `system.iowait`, `io_speeds.*` | Pi | Last-second `iostat -y` sample, not the since-boot average (CLI view; the map uses `counters`) |
 | `system.oom_victims` | Pi + VM | Process names from `Out of memory: Killed process` kernel lines |
 | `storage.filesys` | Pi | `READ-ONLY` only when the root mount has the bare `ro` option |
 | `system.cpu_steal` | VM | Average steal since the previous poll (`/proc/stat` delta) |
@@ -252,6 +274,7 @@ journal lines and process names can't produce invalid JSON. Fields the UI reads 
 | `storage.disks[]` | Pi | `id`, `label`, `pct`, `used_bytes`, `size_bytes`, `read_mbs`, `write_mbs`, `usb_mbps`, `usb_driver`, `online`, `smart`, `temp_c` |
 | `system.power_w` / `input_v` | Pi | `vcgencmd pmic_read_adc`: Σ volts × amps over the rails, and `EXT5V_V` |
 | `network.pi_latency_ms` | VM | Ping to the Pi over the tunnel |
+| `counters` | Pi | Cumulative bytes: `disk.{boot,wd,toshiba}.{read,write}` from `/proc/diskstats`, `if.{wan,wg0,wg1,tailscale0}.{rx,tx}` from `/sys/class/net` (`wan` is the default-route interface). The Worker turns two polls into `_rates` |
 
 `network.oci_vmN`, `network.pivpn` and `summary.zombie_details` were removed from the JSON in favour of
 `network.tunnels`, `network.pivpn_clients` and nothing (no consumer read it). The page still understands
@@ -263,7 +286,7 @@ arguments) is unchanged.
 | Method & path | Auth | Description |
 |---|---|---|
 | `GET /` | — | Dashboard HTML (no-store) |
-| `GET /api/data` | — | Cached snapshot (the Pi entry also carries `_tunnel_rates`: bytes/s per tunnel since the previous poll) + `ipv6_monitor` (`state`, `since`, `last_check`, `stale`, last 24 h of `history`) + `_mutes` + `_alerts` (categorised, with `muted` flag; includes the IPv6 alert); refreshes in the background if stale |
+| `GET /api/data` | — | Cached snapshot (the Pi entry also carries `_tunnel_rates`: bytes/s per tunnel since the previous poll, and `_rates`: bytes/s for every `counters` key plus `_window_s`, the span they average over) + `ipv6_monitor` (`state`, `since`, `last_check`, `stale`, last 24 h of `history`) + `_mutes` + `_alerts` (categorised, with `muted` flag; includes the IPv6 alert); refreshes in the background if stale |
 | `GET /api/data?force=all\|pi5\|vms` | admin | Forces a live poll for that target set (no Slack); any other value is a 400 |
 | `POST /api/mute` | admin | Body `{ "category": "global\|compute\|storage\|network\|services", "muted": true\|false }` sets the mute; without `muted` it toggles. Unknown category or a non-boolean `muted` is a 400 |
 

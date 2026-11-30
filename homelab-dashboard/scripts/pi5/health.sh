@@ -500,13 +500,34 @@ if [[ "$1" == "--json" ]]; then
                            <(disk_json wd "WD HDD" "$W_P" "$T/w_bytes" "$W_IO" "$W_USB" WD) \
                            <(disk_json toshiba "Toshiba HDD" "$T_P" "$T/t_bytes" "$T_IO" "$T_USB" toshiba))
 
+    # Cumulative byte counters. The Worker diffs two polls into average rates, which is
+    # what the map's moving dots show (iostat's 1-second sample above is too noisy for that).
+    # /proc/diskstats: field 6 = sectors read, field 10 = sectors written (512 bytes each).
+    COUNTERS_TSV=""
+    for D in "boot:$B_DEV" "wd:$W_DEV" "toshiba:$T_DEV"; do
+        dev=$(basename "${D#*:}")
+        [[ -z "$dev" ]] && continue
+        read -r rb wb < <(awk -v d="$dev" '$3==d {printf "%.0f %.0f\n", $6*512, $10*512; exit}' /proc/diskstats)
+        [[ -n "$rb" ]] && COUNTERS_TSV+="disk.${D%%:*}.read"$'\t'"$rb"$'\n'"disk.${D%%:*}.write"$'\t'"$wb"$'\n'
+    done
+    WAN_IF=$(ip -o route show default 2>/dev/null | awk '{print $5; exit}')
+    for IF in "wan:$WAN_IF" wg0:wg0 wg1:wg1 tailscale0:tailscale0; do
+        dir="/sys/class/net/${IF#*:}/statistics"
+        [[ -n "${IF#*:}" && -r "$dir/rx_bytes" ]] || continue
+        COUNTERS_TSV+="if.${IF%%:*}.rx"$'\t'"$(<"$dir/rx_bytes")"$'\n'"if.${IF%%:*}.tx"$'\t'"$(<"$dir/tx_bytes")"$'\n'
+    done
+    COUNTERS_JSON=$(printf '%s' "$COUNTERS_TSV" | jq -R -s -c 'split("\n") | map(select(length>0) | split("\t") | {(.[0]): (.[1] | tonumber)}) | add // {}')
+    [[ -z "$COUNTERS_JSON" ]] && COUNTERS_JSON='{}'
+
     EXTRA=$(jq -n -c --argjson tunnels "${TUNNELS_JSON:-[]}" --argjson vpn "${VPN_JSON:-[]}" \
         --argjson ts "${TS_PEERS:-null}" --argjson traffic "${TRAFFIC:-null}" --argjson disks "${DISKS_JSON:-[]}" \
+        --argjson counters "$COUNTERS_JSON" \
         --arg inet_ms "$(<"$T/ip4_ms")" --arg power "$POWER_W" --arg input_v "$INPUT_V" \
         '{network: {tunnels: $tunnels, pivpn_clients: $vpn, tailscale_peers: $ts, traffic_detail: $traffic,
                     internet_latency_ms: ($inet_ms | tonumber? // null)},
           storage: {disks: $disks},
-          system: {power_w: ($power | tonumber? // null), input_v: ($input_v | tonumber? // null)}}')
+          system: {power_w: ($power | tonumber? // null), input_v: ($input_v | tonumber? // null)},
+          counters: $counters}')
     JSON_OUT=$(jq -c --argjson x "$EXTRA" '. * $x' <<< "$JSON_OUT")
 
     echo "$JSON_OUT" | tee -a "$LOG_FILE"

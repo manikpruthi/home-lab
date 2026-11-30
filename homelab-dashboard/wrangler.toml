@@ -4,6 +4,8 @@ main = "worker.js"
 # Upload worker.js as written. Bundling renames functions through a __name()
 # helper, which breaks the browser code that is serialised with toString().
 no_bundle = true
+# With no_bundle, wrangler otherwise uploads every .html/.sql file in this folder as an extra module.
+find_additional_modules = false
 compatibility_date = "2026-10-01"
 # Template. Copy to wrangler.live.toml (git-ignored), fill in the real values and
 # deploy with `npm run deploy:live`.
