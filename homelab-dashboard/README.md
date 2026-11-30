@@ -163,6 +163,10 @@ and without it a wrangler deploy deletes them. Also set `workers_dev = false` if
 on a custom domain, or the deploy turns the `*.workers.dev` URL back on. Secrets are never touched by a
 deploy.
 
+`no_bundle = true` is required: wrangler's bundler wraps functions in a `__name()` helper, and the
+browser code (`clientMain`) is copied into the page with `toString()`, so a bundled build fails in the
+browser with `__name is not defined`.
+
 ## Deploying without wrangler
 
 `worker.js` has no build step and no hardcoded values, so the committed file is exactly what you paste

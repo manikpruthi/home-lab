@@ -1,6 +1,9 @@
 # Name, entry point, and compatibility date
 name = "homelab-dashboard"
 main = "worker.js"
+# Upload worker.js as written. Bundling renames functions through a __name()
+# helper, which breaks the browser code that is serialised with toString().
+no_bundle = true
 compatibility_date = "2026-10-01"
 # Template. Copy to wrangler.live.toml (git-ignored), fill in the real values and
 # deploy with `npm run deploy:live`.
