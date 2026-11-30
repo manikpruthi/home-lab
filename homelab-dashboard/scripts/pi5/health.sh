@@ -22,7 +22,7 @@ DNS6_SERVER="${DNS6_SERVER:-::1}"
 read -ra VM_IPS <<< "${VM_IPS:-}"
 SERVICE_EXCLUDE="${SERVICE_EXCLUDE:-cloudflared-update|pi-health-api}"
 # Services map (all optional; an unset probe is simply left out of the JSON)
-JELLYFIN_URL="${JELLYFIN_URL:-http://localhost:8096}"; JELLYFIN_API_KEY="${JELLYFIN_API_KEY:-}"; JELLYFIN_DRIVES="${JELLYFIN_DRIVES:-}"
+JELLYFIN_URL="${JELLYFIN_URL:-http://localhost:8096}"; JELLYFIN_API_KEY="${JELLYFIN_API_KEY:-}"; JELLYFIN_DRIVES="${JELLYFIN_DRIVES:-}"; JELLYFIN_RELAYS="${JELLYFIN_RELAYS:-}"
 ARIA2_RPC="${ARIA2_RPC:-}"; CLOUDFLARED_METRICS="${CLOUDFLARED_METRICS:-}"; PIHOLE_CONTAINER="${PIHOLE_CONTAINER:-}"
 SONARR_URL="${SONARR_URL:-}"; SONARR_CONFIG="${SONARR_CONFIG:-}"; RADARR_URL="${RADARR_URL:-}"; RADARR_CONFIG="${RADARR_CONFIG:-}"
 JELLYSEERR_URL="${JELLYSEERR_URL:-}"; JELLYSEERR_SETTINGS="${JELLYSEERR_SETTINGS:-}"; BACKUP_CHECKS="${BACKUP_CHECKS:-}"
@@ -154,11 +154,11 @@ probe_jellyfin() {   # who is playing what, from which drive, and through which 
     jq -e '.Items | type == "array"' <<< "${items:-null}" >/dev/null 2>&1 || items='{"Items":[]}'
     # RemoteEndPoint: 127.0.0.1/::1 = cloudflared (tunnel), a wg1 VM address = the Oracle relay, else home/VPN
     # sessions on stdin, items via --slurpfile: jq 1.6 rejects large documents passed with --argjson
-    out=$(printf '%s' "$sess" | jq -c --slurpfile it <(printf '%s' "$items") --arg drives "$JELLYFIN_DRIVES" --arg vms "${VM_IPS[*]}" '
+    out=$(printf '%s' "$sess" | jq -c --slurpfile it <(printf '%s' "$items") --arg drives "$JELLYFIN_DRIVES" --arg vms "${VM_IPS[*]}" --arg relays "$JELLYFIN_RELAYS" '
       . as $s | $it[0] as $it | ($drives | split(" ") | map(select(length > 0) | split(":") | {p: .[0], d: .[1]})) as $dm
       | ($vms | split(" ") | map(select(length > 0))) as $vm
       | ($it.Items | map({key: .Id, value: .}) | from_entries) as $byId
-      | {up: true, sessions: [$s[] | select(.NowPlayingItem) | . as $x | $x.NowPlayingItem as $n | ($byId[$n.Id] // {}) as $i
+      | {up: true, relays: ($relays | split(" ") | map(select(length > 0))), sessions: [$s[] | select(.NowPlayingItem) | . as $x | $x.NowPlayingItem as $n | ($byId[$n.Id] // {}) as $i
           | ($i.Path // $n.Path // "") as $path | (($x.RemoteEndPoint // "") | sub("^::ffff:"; "")) as $ip | ($vm | index($ip)) as $vi
           | {user: $x.UserName, client: $x.Client, device: $x.DeviceName,
              title: (if $n.Type == "Episode" then "\($n.SeriesName) · S\($n.ParentIndexNumber)E\($n.IndexNumber)"

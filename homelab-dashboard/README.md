@@ -10,8 +10,8 @@ Built for a phone first.
   <img src="docs/screenshots/mobile-vm-detail.jpg" alt="Phone: VM2 details screen showing which direction of the tunnel failed" width="260">
 </p>
 <p>
-  <img src="docs/screenshots/mobile-services.jpg" alt="Phone: services map with a film streaming from WD through Jellyfin and VM4, and a download into the boot SSD" width="260">
-  <img src="docs/screenshots/mobile-jellyfin.jpg" alt="Phone: Jellyfin screen listing who is watching what, from which drive and through which way out" width="260">
+  <img src="docs/screenshots/mobile-services.jpg" alt="Phone: services map with each Oracle VM in its own box, films streaming from WD and Toshiba through Jellyfin to VM4 and home, and a download into the boot SSD" width="260">
+  <img src="docs/screenshots/mobile-jellyfin.jpg" alt="Phone: Jellyfin screen with viewers, the overall cache hit rate across VM3 and VM4, and each stream from drive to way out" width="260">
 </p>
 <img src="docs/screenshots/desktop.jpg" alt="Laptop: hub map with the WD drive's details in the right-hand column" width="760">
 
@@ -24,24 +24,30 @@ aggregates them at the edge, and Slack gets the alerts.
   VM1–VM4, Tailscale and the three USB drives. A working link is green, a broken one is a red dashed line
   with a ✕, an offline host is a grey dashed line.
 - **Services map** — a second map (the *Network / Services* switch above the map, remembered per
-  device) laid out top to bottom: ways in (home & VPN, Cloudflare Tunnel, the Oracle relay) → apps on the Pi
-  (Pi-hole, Jellyseerr, Jellyfin) → behind the scenes (Sonarr/Radarr, aria2 and its torrent peers) → drives.
+  device), laid out so no two links cross. The ways in run along the top: home & VPN, Cloudflare Tunnel,
+  and each Oracle VM as its own box in one frame. Below them sit Pi-hole (with its DNS link from home) and
+  Jellyfin, then the three drives, and along the bottom the pipeline Jellyseerr › Sonarr/Radarr › aria2
+  feeding the boot SSD from below. Only the VMs the Oracle load balancer sends Jellyfin to (`JELLYFIN_RELAYS`,
+  VM3 and VM4 here) link to Jellyfin; the others are marked as relaying Jellyseerr and PiVPN.
   A stream lights up its whole chain: the drive Jellyfin reads from (its library folder), Jellyfin, and the
   way out (home, Cloudflare or the VM relaying it), with the rate from the media's bitrate. Downloads flow
-  peers → aria2 → boot SSD; the dashed arcs under the drives move while files are imported or a backup
-  runs, and turn amber when a backup is overdue. Each tab's dot shows the worst state on that map and pulses
+  aria2 → boot SSD; the boot SSD's links to WD ("backups") and Toshiba ("imports") move while files are
+  written, and the WD link turns amber when a backup is overdue. Jellyseerr's ways in (Cloudflare and every
+  VM) are listed on its screen instead of drawn. Each tab's dot shows the worst state on that map and pulses
   while data moves there. Every box opens its own screen: who is watching what (drive → Jellyfin → way out
-  → device, play method, progress), downloads with progress, the Sonarr/Radarr queue, Jellyseerr requests,
-  Pi-hole queries and blocked share, Cloudflare edge connections and requests per minute, what each VM
-  relays, and each backup's last good run.
+  → device, play method, progress), the overall Jellyfin cache hit rate across the relay VMs (their nginx
+  caches artwork and web files, never video) and each way in, downloads with progress, the Sonarr/Radarr
+  queue, Jellyseerr requests, Pi-hole queries and blocked share, Cloudflare edge connections and requests
+  per minute, what each VM relays, and each backup's last good run.
 - **Containers** — the Pi screen lists every Docker container with one word each (healthy, running,
   starting, unhealthy, stopped, not started), problems first.
 - **Dots are real traffic** — dots move along a spoke only while data is flowing, in the direction it
   flows: into the Pi in one lane (drive reads, downloads, data a VM sends), out in the other (drive writes,
   uploads, streams to a VM). More and faster dots mean a higher rate. Rates are averages since the previous
   poll, from cumulative byte counters (`/proc/diskstats`, interface and WireGuard counters), with a floor
-  below which a link counts as quiet (drives 1 MB/s, internet 25 KB/s, tunnels and VPNs 2 KB/s; the boot SSD
-  idles around 0.5 MB/s of reads from the OS and containers). The
+  just above the idle background below which a link counts as quiet: internet 1 KB/s, tunnels and VPNs
+  200 B/s (WireGuard keepalives and the health pings come to about 80 B/s per tunnel), drives 1 MB/s (the
+  boot SSD idles around 0.5 MB/s of reads from the OS and containers). One slow dot is a trickle. The
   1-second `iostat` sample is no longer used for the map: it was taken while the health script itself
   was reading from the boot SSD, which made that drive look busy all the time.
 - **Details** — every node opens its details. On a phone they slide in as their own screen with a
@@ -74,8 +80,10 @@ aggregates them at the edge, and Slack gets the alerts.
   "N muted problems" instead of "All clear" while any remain. The setting is
   stored in D1 and shared by every device, and `uptime-monitor` reads the same row, so muting *network*
   also silences its IPv6 Slack alerts.
-- **Refresh now** — polls every host immediately (admin sign-in). The page also reloads the cached
-  snapshot every minute while it is open.
+- **Refresh now** — polls every host immediately. It asks for the admin user and password every time;
+  the password is used for that one request and then dropped. Changing notifications asks once and keeps
+  it only while the Notifications screen is open. Nothing is stored, and switching away from the tab forgets
+  it. The page also reloads the cached snapshot every minute while it is open.
 - **Change-based Slack** — only the cron run posts: new and resolved alerts, then a reminder of
   still-active alerts every 6 hours. Numbers are ignored when comparing, so `RAM (86%)` → `RAM (87%)` is
   not a new alert. "ARM instance grabbed" is notified once and never re-reminded.
@@ -100,10 +108,10 @@ aggregates them at the edge, and Slack gets the alerts.
 | Previous / Next (phone, bottom of details) | Steps to the neighbouring node without going back |
 | Bell (top right) | Notification switches per category; the badge counts muted categories |
 | Switch inside an alert card | Mutes / unmutes that alert's category |
-| Refresh (top right) | Polls all hosts now; asks for the admin user and password once per tab |
+| Refresh (top right) | Polls all hosts now; asks for the admin user and password every time |
 | Tap the IPv6 strip | Opens the Internet details |
 | Network / Services (above the map) | Switches maps; the choice is remembered on this device |
-| Tap "imports · backups" under the drives | Opens the backups screen |
+| Tap "backups" or "imports" by the drives | Opens the backups screen |
 | Done (laptop, Notifications) | Returns to the node you were on |
 | `…/#vm2`, `…/#disk:wd` | Opens straight to that node's details |
 
@@ -193,7 +201,7 @@ ssh pi5 '~/scripts/vm_tool.sh run "cp ~/vm_health.sh ~/vm_health.sh.bak"; ~/scri
 Without `WORKER_SECRET` the VM script answers 403 to every request.
 
 The services map is fed by optional probes in `health.sh --json`, each switched on by its setting in
-`health.env` (see `health.env.example`): `JELLYFIN_API_KEY` (+ `JELLYFIN_DRIVES`), `ARIA2_RPC`,
+`health.env` (see `health.env.example`): `JELLYFIN_API_KEY` (+ `JELLYFIN_DRIVES`, `JELLYFIN_RELAYS`), `ARIA2_RPC`,
 `SONARR_URL`/`SONARR_CONFIG`, `RADARR_URL`/`RADARR_CONFIG`, `JELLYSEERR_URL`/`JELLYSEERR_SETTINGS`,
 `CLOUDFLARED_METRICS`, `PIHOLE_CONTAINER` and `BACKUP_CHECKS`. All of them call apps on the Pi itself
 (`localhost` or `docker exec`); the Worker never talks to Jellyfin or any other app, and no app key leaves

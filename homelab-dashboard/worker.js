@@ -607,10 +607,12 @@ function clientMain() {
   const narrow = () => window.innerWidth <= 860;
   // up = a healthy link; idle = a link with no data moving in the hero diagrams
   const COL = { fg: '#e9ecea', good: '#6fbf8e', warn: '#e8a33d', bad: '#ff5a45', up: '#4e8a66', edge: '#3a4248', sub: '#939c9f', faint: '#6b7579', off: '#4a5357', pkt: '#dcefe3', pktBad: '#ffb4a9' };
-  // Average rates (bytes/s) below which a link counts as quiet and shows no moving dots.
+  // Average rates (bytes/s) below which a link shows no moving dots. Network links: just above the
+  // idle background (WireGuard keepalives plus the health pings come to ~80 B/s per tunnel), so any
+  // real use shows. One slow dot is a trickle; more and faster dots mean more data (packets()).
   // Drives: the OS and containers keep the boot SSD reading ~0.5 MB/s on average, so the floor
   // sits above that; a normal 1080p stream from a hard drive is well over 1 MB/s.
-  const BUSY = { disk: 1e6, tunnel: 2e3, wan: 25e3, vpn: 2e3, ts: 2e3 };
+  const BUSY = { disk: 1e6, tunnel: 200, wan: 1e3, vpn: 200, ts: 200 };
 
   const CATS = [
     ['global', 'Machine unreachable', 'A host stopped answering the dashboard'],
@@ -686,6 +688,7 @@ function clientMain() {
         disk: num(vs.disk_pct), diskInfo: vs.disk_info, steal: num(vs.cpu_steal), stealTrend: v._trends?.steal || [],
         oom: vs.oom_kills, oomVictims: vs.oom_victims,
         cache: num(cache.hit_rate_pct), hits: cache.hits_formatted, misses: cache.misses_formatted || cache.misses,
+        hitsN: num(cache.hits) || 0, missesN: num(cache.misses) || 0,
         tunnelOk: vn.pi_tunnel === 'REACHABLE', tunnelIp: vn.pi_tunnel_ip, piMs: vn.pi_latency_ms,
         services: services(v.services),
       };
@@ -705,6 +708,8 @@ function clientMain() {
       // services map (health.sh `apps`, `backups`, `docker.containers`); absent on older scripts
       apps: pi.apps && Object.keys(pi.apps).length ? pi.apps : null, backups: pi.backups || null,
       containers: Array.isArray(pi.docker?.containers) ? pi.docker.containers : [],
+      // VMs the load balancer sends Jellyfin to (health.env JELLYFIN_RELAYS); unset = every VM
+      jfRelays: pi.apps?.jellyfin?.relays?.length ? pi.apps.jellyfin.relays : vmIds.map((id, i) => 'VM' + (i + 1)),
     };
   }
 
@@ -852,15 +857,20 @@ function clientMain() {
     </svg>`;
   }
 
-  // ---------- services map: ways in → apps on the Pi → drives ----------
+  // ---------- services map ----------
+  // Ways in along the top, the apps they reach, the drives, and the request → download pipeline
+  // along the bottom feeding the drives from below. Links are short and none cross. Jellyseerr's
+  // ways in (Cloudflare and every VM) are listed on its screen instead of drawn.
+  // [centre x, centre y, width] of each box; the VMs sit in a two-wide grid inside one frame.
   const SVC_POS = {
-    'svc:home': [68, 40], 'svc:cf': [200, 40], 'svc:vms': [332, 40],
-    'svc:pihole': [68, 182], 'svc:jellyseerr': [200, 182], 'svc:jellyfin': [332, 182],
-    'svc:arr': [68, 302], 'svc:aria2': [200, 302],
-    'disk:boot': [68, 430], 'disk:wd': [200, 430], 'disk:toshiba': [332, 430],
+    'svc:home': [54, 64, 100], 'svc:cf': [159, 64, 94],
+    'svc:pihole': [54, 178, 100], 'svc:jellyfin': [232, 178, 140],
+    'disk:toshiba': [56, 292, 92], 'disk:wd': [190, 292, 92], 'disk:boot': [346, 292, 92],
+    'svc:jellyseerr': [52, 404, 96], 'svc:arr': [200, 404, 118], 'svc:aria2': [346, 404, 96],
   };
+  const VM_GRID = { x: 262, dx: 88, y: 46, dy: 46, w: 84, h: 38 };
   // Floors for moving dots on this map: streams and downloads in bytes/s, DNS in queries/s.
-  const SVC_BUSY = { stream: 50e3, dl: 20e3, dns: 1 };
+  const SVC_BUSY = { stream: 50e3, dl: 20e3, dns: 0.2 };
 
   // Nodes, links and their rates. Stream rates come from Jellyfin's sessions (media bitrate),
   // so a link lights up exactly along the chain a viewer is using: drive → Jellyfin → way out.
@@ -869,54 +879,58 @@ function clientMain() {
     const playing = (jf?.sessions || []).filter(s => !s.paused);
     const sbps = s => (s.bitrate_bps || 8e6) / 8;   // unknown bitrate: count it as 1 MB/s so it still shows
     const sum = xs => xs.reduce((t, s) => t + sbps(s), 0);
-    const via = v => sum(playing.filter(s => s.via === v)), fromDrive = d => sum(playing.filter(s => s.drive === d));
+    const via = v => sum(playing.filter(s => s.via === v)), viaVm = name => sum(playing.filter(s => s.vm === name));
+    const fromDrive = d => sum(playing.filter(s => s.drive === d));
     const stopped = name => { const c = m.containers.find(x => x.name === name); return !!c && c.state !== 'running'; };
     const alertSt = id => { const al = m.alerts.filter(a => alertNode(a, m) === id); return al.some(a => !a.muted) ? 'bad' : al.length ? 'warn' : null; };
     const node = (id, name, val, down, warn) => ({ id, name, val, down: !!down, st: down ? 'bad' : alertSt(id) || (warn ? 'warn' : 'ok'),
-      x: SVC_POS[id][0], y: SVC_POS[id][1], w: id === 'svc:arr' ? 122 : 116, h: 46 });
+      x: SVC_POS[id][0], y: SVC_POS[id][1], w: SVC_POS[id][2], h: 46 });
     const cfRpm = m.rates['cf.requests'] != null ? Math.round(m.rates['cf.requests'] * 60) : null;
-    const tunUp = m.tunnels.filter(t => t.up).length;
-    const vmView = playing.filter(s => s.via === 'vm'), homeView = playing.filter(s => s.via === 'home');
+    const homeView = playing.filter(s => s.via === 'home'), cfView = playing.filter(s => s.via === 'cloudflare');
     const queue = (son?.queue || 0) + (rad?.queue || 0);
+    // Jellyfin relays go on the frame's lower row, so their links drop straight down to Jellyfin.
+    const relay = v => m.jfRelays.includes(v.name) || playing.some(s => s.vm === v.name);
+    const vms = [...m.vms.filter(v => !relay(v)), ...m.vms.filter(relay)].map((v, i) => {
+      const h = hubNs.find(x => x.id === v.id), n = playing.filter(s => s.vm === v.name).length;
+      return { ...h, vm: v.name, relay: relay(v), down: h.link === 'bad', off: h.link === 'off', valCls: '',
+        val: !v.online ? 'offline' : h.link === 'bad' ? 'tunnel down' : n ? n + ' watching' : relay(v) ? 'Jellyfin' : 'Seerr, VPN',
+        x: VM_GRID.x + (i % 2) * VM_GRID.dx, y: VM_GRID.y + Math.floor(i / 2) * VM_GRID.dy, w: VM_GRID.w, h: VM_GRID.h };
+    });
     const nodes = [
       node('svc:home', 'Home & VPN', homeView.length ? homeView.length + ' watching' : 'Wi-Fi · VPNs'),
-      node('svc:cf', 'Cloudflare', !cf ? 'no data' : !cf.up ? 'not answering' : cf.edge_links + ' links' + (cfRpm != null ? ' · ' + cfRpm + '/min' : ''),
+      node('svc:cf', 'Cloudflare', !cf ? 'no data' : !cf.up ? 'not answering' : cfView.length ? cfView.length + ' watching' : cfRpm && cf.edge_links >= 4 ? cfRpm + ' req/min' : cf.edge_links + ' links up',
         cf && (!cf.up || !cf.edge_links), cf && cf.edge_links < 4),
-      node('svc:vms', 'Oracle VMs', vmView.length ? (vmView[0].vm || 'VM') + ' · ' + fmtRate(via('vm')) : tunUp + ' of ' + m.tunnels.length + ' up',
-        m.tunnels.length > 0 && !tunUp, tunUp < m.tunnels.length),
+      ...vms,
       node('svc:pihole', 'Pi-hole', !ph ? 'no data' : !ph.up ? 'not answering' : ph.queries_15m + ' queries', (ph && !ph.up) || stopped('pihole')),
+      node('svc:jellyfin', 'Jellyfin', !jf ? 'no data' : !jf.up ? 'not answering' : playing.length ? playing.length + ' watching' : 'nobody watching', (jf && !jf.up) || stopped('jellyfin')),
+      ...['toshiba', 'wd', 'boot'].map(d => hubNs.find(x => x.id === 'disk:' + d)).filter(Boolean)
+        .map(h => ({ ...h, down: h.link === 'bad', x: SVC_POS[h.id][0], y: SVC_POS[h.id][1], w: SVC_POS[h.id][2], h: 46 })),
       node('svc:jellyseerr', 'Jellyseerr', !seerr ? 'no data' : !seerr.up ? 'not answering' : seerr.pending ? seerr.pending + ' pending' : seerr.processing ? seerr.processing + ' in progress' : 'no requests',
         (seerr && !seerr.up) || stopped('jellyseerr'), seerr && seerr.pending > 0),
-      node('svc:jellyfin', 'Jellyfin', !jf ? 'no data' : !jf.up ? 'not answering' : playing.length ? playing.length + ' watching' : 'nobody watching', (jf && !jf.up) || stopped('jellyfin')),
       node('svc:arr', 'Sonarr/Radarr', !(son || rad) ? 'no data' : (son && !son.up) || (rad && !rad.up) ? 'not answering' : queue ? queue + ' in queue' : 'queue empty',
         (son && !son.up) || (rad && !rad.up) || stopped('sonarr') || stopped('radarr')),
       node('svc:aria2', 'aria2', !ar ? 'no data' : !ar.up ? 'not answering' : ar.active ? '↓ ' + fmtRate(ar.down_bps) : 'idle', ar && !ar.up),
-      ...['boot', 'wd', 'toshiba'].map(d => hubNs.find(x => x.id === 'disk:' + d)).filter(Boolean)
-        .map(h => ({ ...h, down: h.link === 'bad', x: SVC_POS[h.id][0], y: SVC_POS[h.id][1], w: 116, h: 46 })),
     ];
-    // ab = rate drawn from a to b, ba = the other way
-    const E = (a, b, ab, ba, busy) => ({ a, b, ab: ab || 0, ba: ba || 0, busy: busy || Infinity });
-    const edges = [
-      E('svc:home', 'svc:pihole', ph?.up ? ph.queries_15m / 900 : 0, 0, SVC_BUSY.dns),
-      E('svc:home', 'svc:jellyfin', 0, via('home'), SVC_BUSY.stream),
-      E('svc:cf', 'svc:jellyseerr'), E('svc:cf', 'svc:jellyfin', 0, via('cloudflare'), SVC_BUSY.stream),
-      E('svc:vms', 'svc:jellyseerr'), E('svc:vms', 'svc:jellyfin', 0, via('vm'), SVC_BUSY.stream),
-      E('svc:jellyseerr', 'svc:arr'), E('svc:arr', 'svc:aria2'),
-      E('svc:aria2', 'disk:boot', ar?.down_bps, 0, SVC_BUSY.dl),
-      E('disk:wd', 'svc:jellyfin', fromDrive('wd'), 0, SVC_BUSY.stream),
-      E('disk:toshiba', 'svc:jellyfin', fromDrive('toshiba'), 0, SVC_BUSY.stream),
-    ];
+    // ab = rate drawn from a to b, ba = the other way; `step` links carry no data and show which way work moves
+    const E = (a, b, ab, ba, busy, step) => ({ a, b, ab: ab || 0, ba: ba || 0, busy: busy || Infinity, step: !!step });
     // The boot SSD feeding the hard drives: imports and backups (average write rate, or a backup running now)
     const bk = m.backups || {}, nowS = Date.now() / 1000;
     const running = Object.values(bk).some(b => b && b.running);
     const overdue = Object.entries(bk).filter(([, b]) => b && !b.running && (b.ok_at == null || nowS - b.ok_at > b.max_days * 86400)).map(([k]) => k);
-    const arcs = [
-      { to: 'disk:wd', bps: Math.max(m.rates['disk.wd.write'] || 0, running ? 2e6 : 0), depth: 34, label: overdue.length ? 'backup overdue' : 'imports · backups', warn: overdue.length > 0 },
-      { to: 'disk:toshiba', bps: m.rates['disk.toshiba.write'] || 0, depth: 74, label: 'imports' },
+    const edges = [
+      E('svc:home', 'svc:pihole', ph?.up ? ph.queries_15m / 900 : 0, 0, SVC_BUSY.dns),
+      E('svc:home', 'svc:jellyfin', 0, via('home'), SVC_BUSY.stream),
+      E('svc:cf', 'svc:jellyfin', 0, via('cloudflare'), SVC_BUSY.stream),
+      ...vms.filter(v => v.relay).map(v => E(v.id, 'svc:jellyfin', 0, viaVm(v.vm), SVC_BUSY.stream)),
+      E('disk:wd', 'svc:jellyfin', fromDrive('wd'), 0, SVC_BUSY.stream),
+      E('disk:toshiba', 'svc:jellyfin', fromDrive('toshiba'), 0, SVC_BUSY.stream),
+      E('svc:jellyseerr', 'svc:arr', 0, 0, 0, true), E('svc:arr', 'svc:aria2', 0, 0, 0, true),
+      E('svc:aria2', 'disk:boot', ar?.down_bps, 0, SVC_BUSY.dl),
+      { ...E('disk:boot', 'disk:wd', Math.max(m.rates['disk.wd.write'] || 0, running ? 2e6 : 0), 0, BUSY.disk), label: overdue.length ? 'backup late' : 'backups', warn: overdue.length > 0 },
     ];
-    const peers = { down: ar?.down_bps || 0, up: ar?.up_bps || 0 };
-    const active = edges.some(e => e.ab >= e.busy || e.ba >= e.busy) || peers.down >= SVC_BUSY.dl || arcs.some(a => a.bps >= BUSY.disk);
-    return { nodes, edges, arcs, peers, active, overdue, playing, sessions: jf?.sessions || [] };
+    const arcs = [{ to: 'disk:toshiba', bps: m.rates['disk.toshiba.write'] || 0, label: 'imports' }];
+    const active = edges.some(e => e.ab >= e.busy || e.ba >= e.busy) || arcs.some(a => a.bps >= BUSY.disk);
+    return { nodes, edges, arcs, active, overdue, playing, sessions: jf?.sessions || [] };
   }
 
   // Point just outside node a's box on the line from its centre towards (bx, by).
@@ -926,41 +940,49 @@ function clientMain() {
     return [a.x + dx * k, a.y + dy * k];
   }
   const crossMark = (x, y) => `<g transform="translate(${x},${y})"><circle r="8" fill="#0f1214" stroke="${COL.bad}" stroke-width="1.5"/><path d="M-3 -3 L3 3 M3 -3 L-3 3" stroke="${COL.bad}" stroke-width="1.8"/></g>`;
+  const faintText = (x, y, t, o = {}) => `<text x="${x}" y="${y}" font-size="10.5" text-anchor="${o.anchor || 'middle'}" fill="${o.fill || COL.sub}"${o.open ? ` class="lbl" data-open="${o.open}" role="button" tabindex="0"` : ''}>${esc(t)}</text>`;
 
   function svcMap(m, g) {
     const byId = Object.fromEntries(g.nodes.map(n => [n.id, n]));
-    let out = [['Ways in', 12], ['Apps on the Pi', 154], ['Behind the scenes', 274], ['Drives', 402]]
-      .map(([t, y]) => `<text x="4" y="${y - 4}" font-size="10" font-weight="600" fill="${COL.faint}" letter-spacing=".5">${t.toUpperCase()}</text>`).join('');
+    let out = '';
+    // one frame around the Oracle VMs
+    const vms = g.nodes.filter(n => n.vm);
+    if (vms.length) {
+      const x0 = Math.min(...vms.map(n => n.x - n.w / 2)) - 6, x1 = Math.max(...vms.map(n => n.x + n.w / 2)) + 6;
+      const y0 = Math.min(...vms.map(n => n.y - n.h / 2)) - 20, y1 = Math.max(...vms.map(n => n.y + n.h / 2)) + 6;
+      out += `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" rx="12" fill="none" stroke="${COL.edge}" stroke-dasharray="3 3"/>` +
+        faintText(x0 + 10, y0 + 13, 'ORACLE VMs', { anchor: 'start', fill: COL.faint });
+    }
     for (const e of g.edges) {
       const a = byId[e.a], b = byId[e.b];
       if (!a || !b) continue;
-      const [x1, y1] = edgePt(a, b.x, b.y), [x2, y2] = edgePt(b, a.x, a.y);
-      if (a.down || b.down) {
-        out += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${COL.bad}" stroke-width="2" stroke-dasharray="5 4"/>` + crossMark((x1 + x2) / 2, (y1 + y2) / 2);
+      const [x1, y1] = edgePt(a, b.x, b.y), [x2, y2] = edgePt(b, a.x, a.y), mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+      if (a.down || b.down || a.off || b.off) {
+        const c = a.down || b.down ? COL.bad : COL.off;
+        out += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="2" stroke-dasharray="5 4"/>` + (c === COL.bad ? crossMark(mx, my) : '');
         continue;
       }
-      const len = Math.hypot(x2 - x1, y2 - y1) || 1, px = -(y2 - y1) / len * 2.4, py = (x2 - x1) / len * 2.4;
-      out += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${COL.up}" stroke-width="1.8" stroke-linecap="round"/>` +
-        packets(x1 + px, y1 + py, x2 + px, y2 + py, e.ab, e.busy, COL.pkt) + packets(x2 - px, y2 - py, x1 - px, y1 - py, e.ba, e.busy, COL.pkt);
+      const len = Math.hypot(x2 - x1, y2 - y1) || 1, ux = (x2 - x1) / len, uy = (y2 - y1) / len, px = -uy * 2.4, py = ux * 2.4;
+      const c = e.warn ? COL.warn : COL.up;
+      out += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="1.8" stroke-linecap="round"/>`;
+      // a chevron on links that carry no data, pointing the way work moves along the pipeline
+      if (e.step) out += `<path d="M${mx - ux * 3 - uy * 4} ${my - uy * 3 + ux * 4} L${mx + ux * 3} ${my + uy * 3} L${mx - ux * 3 + uy * 4} ${my - uy * 3 - ux * 4}" fill="none" stroke="${c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`;
+      else out += packets(x1 + px, y1 + py, x2 + px, y2 + py, e.ab, e.busy, COL.pkt) + packets(x2 - px, y2 - py, x1 - px, y1 - py, e.ba, e.busy, COL.pkt);
+      if (e.label) out += faintText(mx, my - 8, e.label, { fill: e.warn ? COL.warn : COL.sub, open: 'svc:backups' });
     }
-    // BitTorrent peers reach aria2 from outside: a short line in from the right edge
-    const ar = byId['svc:aria2'];
-    if (ar) {
-      const xe = ar.x + ar.w / 2 + 3, y = ar.y;
-      out += `<text x="398" y="${y - 8}" text-anchor="end" font-size="10.5" fill="${COL.sub}">peers</text>` +
-        `<line x1="398" y1="${y}" x2="${xe}" y2="${y}" stroke="${ar.down ? COL.bad : COL.up}" stroke-width="1.8" ${ar.down ? 'stroke-dasharray="5 4"' : ''}/>` +
-        packets(398, y + 2.4, xe, y + 2.4, g.peers.down, SVC_BUSY.dl, COL.pkt) + packets(xe, y - 2.4, 398, y - 2.4, g.peers.up, SVC_BUSY.dl, COL.pkt);
-    }
-    // Arcs under the drive row: the boot SSD feeding the hard drives (imports, backups)
+    // the boot SSD → Toshiba link runs under WD
     const boot = byId['disk:boot'];
     if (boot) for (const a of g.arcs) {
       const t = byId[a.to];
-      if (!t) continue;
-      const y = boot.y + boot.h / 2 + 2, mx = (boot.x + t.x) / 2, path = `M${boot.x} ${y} Q${mx} ${y + a.depth} ${t.x} ${y}`;
-      out += `<path d="${path}" fill="none" stroke="${a.warn ? COL.warn : COL.up}" stroke-width="1.6" stroke-dasharray="4 4"/>` + packets(0, 0, 0, 0, a.bps, BUSY.disk, COL.pkt, path) +
-        `<text x="${mx}" y="${y + a.depth / 2 + 14}" text-anchor="middle" font-size="10.5" fill="${a.warn ? COL.warn : COL.sub}" class="lbl" data-open="svc:backups" role="button" tabindex="0">${esc(a.label)}</text>`;
+      if (!t || boot.down || t.down) continue;
+      const y = boot.y + boot.h / 2 + 3, x1 = boot.x - 26, x2 = t.x + 26, mx = (x1 + x2) / 2;
+      const path = `M${x1} ${y} Q${mx} ${y + 46} ${x2} ${y}`;
+      out += `<path d="${path}" fill="none" stroke="${COL.up}" stroke-width="1.8" stroke-linecap="round"/>` + packets(0, 0, 0, 0, a.bps, BUSY.disk, COL.pkt, path) +
+        faintText(mx, y + 38, a.label, { open: 'svc:backups' });
     }
-    return `<svg class="hub" viewBox="0 0 400 522" aria-label="Services map">${out}${g.nodes.map(nodeSvg).join('')}</svg>`;
+    const pih = byId['svc:pihole'], home = byId['svc:home'];
+    if (pih && home) out += faintText(home.x + 8, (home.y + pih.y) / 2 + 4, 'DNS', { anchor: 'start' });
+    return `<svg class="hub" viewBox="0 0 400 432" aria-label="Services map">${out}${g.nodes.map(nodeSvg).join('')}</svg>`;
   }
 
   function ipv6Chart(mon, h = 30) {
@@ -1105,7 +1127,8 @@ function clientMain() {
       ]) +
       list([
         t.hs != null ? row('Last WireGuard handshake', fmtAge(t.hs) + ' ago', t.hs > 300 ? 'bad' : t.hs > 180 ? 'warn' : 'good', 'renews about every 2 min while the tunnel is up') : '',
-        v.cache != null ? (num(v.hits) || num(v.misses) ? row('Jellyfin cache hit rate', v.cache + '%', '', (v.hits || 0) + ' hits · ' + (v.misses || 0) + ' misses today')
+        row('Relays', vmRelays(v, m).join(', ') || 'nothing', '', m.jfRelays.includes(v.name) ? 'the load balancer sends Jellyfin here' : 'the load balancer sends Jellyfin to ' + m.jfRelays.join(' and ')),
+        v.cache != null && m.jfRelays.includes(v.name) ? (v.hitsN + v.missesN ? row('Jellyfin cache hit rate', v.cache + '%', '', (v.hits || 0) + ' hits · ' + (v.misses || 0) + ' misses today')
           : row('Jellyfin cache', 'no requests', 'dim', 'nothing streamed through this VM today')) : '',
         row('Out-of-memory kills', v.oom === 'none' ? 'none' : v.oomVictims, v.oom === 'none' ? 'good' : 'bad'),
         row('Uptime', shortUptime(v.uptime)),
@@ -1190,6 +1213,9 @@ function clientMain() {
   const DRIVE_NAME = { wd: 'WD', toshiba: 'Toshiba', boot: 'Boot SSD' };
   const METHOD = { DirectPlay: 'Direct play', DirectStream: 'Direct stream', Transcode: 'Transcoding' };
   const RELAY_NAME = { jellyfin: 'Jellyfin', jellyseerr: 'Jellyseerr', pivpn: 'PiVPN', ssh: 'SSH' };
+  // What a VM forwards to the Pi: its running *-tunnel services, minus Jellyfin when the load balancer doesn't send it there
+  const vmRelays = (v, m) => v.services.filter(x => /-tunnel$/.test(x.name) && x.cls === 'good').map(x => x.name.replace(/-tunnel$/, ''))
+    .filter(k => k !== 'jellyfin' || m.jfRelays.includes(v.name)).map(k => RELAY_NAME[k] || k);
   const BK_NAME = { weekly: ['Weekly snapshot', 'rsync of the boot SSD to WD'], cloud: ['Cloud copy', 'weekly archive uploaded off-site'], monthly: ['Monthly image', 'full boot SSD image to WD'] };
   const appPill = (id, m, app, okText) => !app ? ['No data', 'off'] : !app.up ? ['Not answering', 'bad'] : alertPill(id, m, okText);
   function ctrInfo(c) {
@@ -1218,10 +1244,26 @@ function clientMain() {
         <div class="ss">${esc([s.user, METHOD[s.method] || s.method, s.bitrate_bps ? fmtRate(s.bitrate_bps / 8) : ''].filter(Boolean).join(' · '))}</div>
         ${s.progress_pct != null ? `<div class="bar thin"><i style="width:${Math.min(100, Math.max(0, s.progress_pct))}%"></i></div>` : ''}
       </div>`;
+    // nginx on the relay VMs caches artwork and web files (never video): their hits and misses today, added up
+    const relays = m.vms.filter(v => m.jfRelays.includes(v.name));
+    const hits = relays.reduce((t, v) => t + v.hitsN, 0), total = hits + relays.reduce((t, v) => t + v.missesN, 0);
+    const pct = total ? Math.round(hits * 100 / total) : null;
+    const way = (id, name, sub, test, ok) => { const k = g.playing.filter(test).length; return tapRow(id, name, sub, !ok ? 'down' : k ? k + ' watching' : 'nobody', !ok ? 'bad' : k ? 'good' : 'dim'); };
+    const cf = m.apps.cloudflared;
     return head('Media server', 'Jellyfin', p[0], p[1]) + alertsFor('svc:jellyfin', m) +
+      (jf?.up ? stats([
+        stat('Watching', n, '', ss.length > n ? (ss.length - n) + ' paused' : n ? 'right now' : 'nobody right now', n ? 'good' : ''),
+        stat('Cache hit rate', pct ?? '—', pct != null ? '%' : '', total ? hits + ' of ' + total + ' today, ' + relays.map(v => v.name).join(' + ') : 'no requests today'),
+      ]) : '') +
       (ss.length ? sec('Watching now', ss.length + ' session' + (ss.length > 1 ? 's' : '')) + ss.map(card).join('')
         : '<div class="note" style="margin:0 2px 14px">Nobody is watching. A stream shows here with the drive it reads from and the way it leaves the house, and the same chain lights up on the map.</div>') +
-      sec('Server') + list([row('Answering', !jf ? 'no data' : jf.up ? 'yes' : 'no', !jf ? 'dim' : jf.up ? 'good' : 'bad'), containerRow(m, 'jellyfin')]);
+      sec('Ways in') + list([
+        way('svc:home', 'Home & VPN', 'Wi-Fi, PiVPN and Tailscale', s => s.via === 'home', true),
+        way('svc:cf', 'Cloudflare Tunnel', 'the public web address', s => s.via === 'cloudflare', !cf || (cf.up && cf.edge_links > 0)),
+        ...relays.map((v, i) => way(v.id, v.name, 'load balancer · cache ' + (v.hitsN + v.missesN ? v.cache + '% hits' : 'idle today'), s => s.vm === v.name, v.online && m.tunnels[m.vms.indexOf(v)].up && v.tunnelOk)),
+      ]) +
+      sec('Server') + list([row('Answering', !jf ? 'no data' : jf.up ? 'yes' : 'no', !jf ? 'dim' : jf.up ? 'good' : 'bad'), containerRow(m, 'jellyfin')]) +
+      '<p class="note">The Oracle load balancer sends Jellyfin only to ' + esc(relays.map(v => v.name).join(' and ')) + '. Their nginx keeps artwork and web files (never video), so repeat visits load without reaching the Pi.</p>';
   }
 
   function aria2Sheet(m) {
@@ -1261,7 +1303,7 @@ function clientMain() {
         stat('All time', j.total, '', j.approved + ' approved'),
       ]) : '') +
       list([containerRow(m, 'jellyseerr')]) +
-      '<p class="note">Reached from outside through Cloudflare and the Oracle VMs. Approved requests go to Sonarr or Radarr.</p>';
+      '<p class="note">Reached from outside through Cloudflare and all ' + m.vms.length + ' Oracle VMs. Approved requests go to Sonarr or Radarr.</p>';
   }
 
   function piholeSheet(m) {
@@ -1286,19 +1328,6 @@ function clientMain() {
       '<p class="note">The tunnel carries the public Jellyfin and Jellyseerr addresses, SSH, InfluxDB and this page’s feed from the Pi. If it drops, this page shows the Pi as offline, while the Oracle relay keeps serving Jellyfin and Jellyseerr.</p>';
   }
 
-  function vmsSheet(m, g) {
-    const up = m.tunnels.filter(t => t.up).length, all = m.tunnels.length;
-    const p = up === all ? alertPill('svc:vms', m, 'All tunnels up') : up ? [up + ' of ' + all + ' up', 'warn'] : ['All tunnels down', 'bad'];
-    const relays = v => v.services.filter(x => /-tunnel$/.test(x.name) && x.cls === 'good').map(x => RELAY_NAME[x.name.replace(/-tunnel$/, '')] || x.name.replace(/-tunnel$/, ''));
-    return head('Public IPv4', 'Oracle relay', p[0], p[1]) + alertsFor('svc:vms', m) +
-      list(m.vms.map((v, i) => {
-        const t = m.tunnels[i], ok = v.online && t.up && v.tunnelOk, viewers = g.playing.filter(s => s.vm === v.name).length;
-        const sub = ['relays ' + (relays(v).join(', ') || 'nothing'), viewers ? viewers + ' watching through it' : ''].filter(Boolean).join(' · ');
-        return tapRow(v.id, v.name, sub, !v.online ? 'offline' : ok ? (t.rate && t.rate.tx_bps >= BUSY.tunnel ? fmtRate(t.rate.tx_bps) : 'up') : 'tunnel down', !v.online ? 'dim' : ok ? 'good' : 'bad');
-      })) +
-      '<p class="note">The home line has no public IPv4, so these VMs take public traffic and pass it to the Pi over WireGuard.</p>';
-  }
-
   function homeSheet(m, g) {
     const on = m.vpn.filter(c => c.online).length, tsRun = m.ts.state === 'Running', tp = m.ts.peers, ph = m.apps.pihole;
     const viewers = g.playing.filter(s => s.via === 'home').length;
@@ -1319,7 +1348,7 @@ function clientMain() {
     return head('Boot SSD to WD and off-site', 'Backups', !ent.length ? 'No data' : late ? late + ' overdue' : 'Up to date', !ent.length ? 'off' : late ? 'warn' : 'ok') +
       (ent.length ? list(ent.map(([k, b]) => { const [v, c] = st(b), [name, desc] = BK_NAME[k] || [k, '']; return row(name, v, c, [desc, 'expected at least every ' + b.max_days + ' days'].filter(Boolean).join(' · ')); }))
         : '<div class="note">health.sh reports no backup checks (BACKUP_CHECKS in health.env).</div>') +
-      '<p class="note">Time of the last successful run, read from each backup’s own log. Amber once one is overdue. The dashed arc under the drives moves while a backup runs or files are imported.</p>';
+      '<p class="note">Time of the last successful run, read from each backup’s own log. Amber once one is overdue. On the services map, the boot SSD’s links to WD and Toshiba move while a backup runs or files are imported.</p>';
   }
 
   function muteSheet(m) {
@@ -1333,7 +1362,7 @@ function clientMain() {
     return head('Admin', 'Sign in', null, null, 'Cancel') +
       `<form class="auth" id="auth"><label>User<input name="u" autocomplete="username" required></label><label>Password<input name="p" type="password" autocomplete="current-password" required></label>
       <div class="err" id="auth-err">${esc(state.authErr || '')}</div><button class="primary">Continue</button></form>
-      <p class="note">Needed to refresh now or change notifications. Kept for this tab only.</p>`;
+      <p class="note">${state.pending === sync ? 'Asked every time you refresh.' : 'Kept only while Notifications is open.'} Never stored.</p>`;
   }
 
   function sheetHtml(m, ns, g) {
@@ -1349,7 +1378,7 @@ function clientMain() {
     else if (id.startsWith('disk:')) { const dk = m.disks.find(x => 'disk:' + x.id === id); html = dk ? diskSheet(dk, m) : ''; }
     else if (id.startsWith('svc:')) {
       const fn = { 'svc:jellyfin': jellyfinSheet, 'svc:aria2': aria2Sheet, 'svc:arr': arrSheet, 'svc:jellyseerr': seerrSheet, 'svc:pihole': piholeSheet,
-        'svc:cf': cfSheet, 'svc:vms': vmsSheet, 'svc:home': homeSheet, 'svc:backups': backupsSheet }[id];
+        'svc:cf': cfSheet, 'svc:home': homeSheet, 'svc:backups': backupsSheet }[id];
       html = fn && g ? fn(m, g) : '';
     }
     else { const v = m.vms.find(x => x.id === id); html = v ? vmSheet(v, m) : ''; }
@@ -1439,7 +1468,11 @@ function clientMain() {
     try { localStorage.setItem('hl-view', v); } catch (e) { /* private mode: the choice just isn't remembered */ }
   }
 
+  // The password lives only as long as the thing it was asked for: one refresh, or one visit to Notifications.
+  function forget(nextSel) { if (nextSel !== 'notifications') state.creds = null; }
+
   function go(id) {
+    forget(id);
     if (id.startsWith('svc:')) setView('svc');
     if (id === 'notifications' && state.sel !== 'notifications') state.prevSel = state.sel;
     const url = baseUrl() + '#' + encodeURIComponent(id);
@@ -1458,6 +1491,7 @@ function clientMain() {
 
   function back() {
     if (state.auth) return cancelAuth();
+    state.creds = null;
     if (!narrow()) {
       const to = state.sel === 'notifications' ? (state.prevSel || 'pi5') : 'pi5';
       history.replaceState(null, '', baseUrl() + (to === 'pi5' ? '' : '#' + encodeURIComponent(to)));
@@ -1512,8 +1546,11 @@ function clientMain() {
       state.data = await res.json();
       toast('Refreshed from all machines');
     } catch (err) { toast('Refresh failed: ' + err.message); }
-    state.busy = false; render();
+    state.busy = false; forget(state.sel); render();
   }
+
+  // Refresh always asks for the password first
+  function askRefresh() { if (state.busy) return; state.creds = null; needAuth(sync); }
 
   async function setMute(cat, muted) {
     const res = await authed('/api/mute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ category: cat, muted }) });
@@ -1536,7 +1573,7 @@ function clientMain() {
     else if (t.hasAttribute('data-open')) go(t.dataset.open);
     else if (t.hasAttribute('data-back')) back();
     else if (t.hasAttribute('data-mutes')) go('notifications');
-    else if (t.hasAttribute('data-sync')) sync();
+    else if (t.hasAttribute('data-sync')) askRefresh();
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && (state.auth || (narrow() && state.sel) || state.sel === 'notifications')) back();
@@ -1556,7 +1593,7 @@ function clientMain() {
   });
   window.addEventListener('popstate', () => {
     const id = routeId();
-    state.auth = false; state.pending = null;
+    state.auth = false; state.pending = null; forget(id);
     if (!narrow()) { state.sel = id || 'pi5'; return render(); }
     state.pushed = !!id;
     if (id) { state.sel = id; render(); } else { state.sel = null; slideOut(); }
@@ -1569,7 +1606,7 @@ function clientMain() {
     if (wasNarrow && !routeId()) state.sel = null;
     render();
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) state.creds = null; else load(); });
 
   try { state.view = localStorage.getItem('hl-view') === 'svc' ? 'svc' : 'net'; } catch (e) { state.view = 'net'; }
   state.sel = routeId() || (narrow() ? null : 'pi5');
