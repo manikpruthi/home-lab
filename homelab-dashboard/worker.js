@@ -204,7 +204,7 @@ function collectAlerts(data, hosts, mutes) {
     for (const raw of texts) {
       const text = String(raw);
       const cat = categorizeAlert(text);
-      out.push({ host: label, text, cat, muted: !!mutes[cat] });
+      out.push({ hostId: host.id, host: label, text, cat, muted: !!mutes[cat] });
     }
   }
   return out;
@@ -241,8 +241,18 @@ function ipv6Alerts(mon, mutes, nowS) {
   return text ? [{ host: 'Pi5', text, cat: 'network', muted: !!mutes.network }] : [];
 }
 
-// Numbers are stripped from the dedupe key so "RAM (86%)" -> "RAM (87%)" isn't a new alert.
-const alertKey = a => `${a.host}: ${a.text}`.toLowerCase().replace(/\d+(\.\d+)?/g, '#');
+// Omit changing readings while preserving numbered host, service, and network identifiers.
+const alertRule = text => text.toLowerCase()
+  .replace(/-?\d+(?:\.\d+)?(?=%|°c)/g, '#')
+  .replace(/^(high zombie processes) \(\d+\)$/, '$1 (#)');
+const alertKey = a => JSON.stringify([a.hostId, a.cat, alertRule(a.text)]);
+
+function migrateAlertKey(key, label, alerts) {
+  if (key.startsWith('[')) return key;
+  const match = alerts.find(a => label.startsWith(a.host + ': ') &&
+    alertRule(label.slice(a.host.length + 2)) === alertRule(a.text));
+  return match ? alertKey(match) : key;
+}
 
 // Slack only on change (new / resolved) plus a periodic reminder for still-active alerts.
 // Muting stops new alerts and reminders for a category, but an alert Slack already
@@ -251,7 +261,8 @@ const alertKey = a => `${a.host}: ${a.text}`.toLowerCase().replace(/\d+(\.\d+)?/
 function buildSlackUpdate(alerts, prev = {}, nowMs) {
   const current = new Map(alerts.filter(a => !a.muted).map(a => [alertKey(a), `${a.host}: ${a.text}`]));
   const stillActive = new Set(alerts.map(alertKey));
-  const previous = prev.active || {};
+  const previous = Object.fromEntries(Object.entries(prev.active || {}).map(([key, label]) =>
+    [migrateAlertKey(key, label, alerts), label]));
   const carried = Object.entries(previous).filter(([k]) => !current.has(k) && stillActive.has(k));
 
   const added = [...current].filter(([k]) => !(k in previous)).map(([, label]) => label);
@@ -266,11 +277,9 @@ function buildSlackUpdate(alerts, prev = {}, nowMs) {
   else if (parts.length && current.size > added.length) parts.push(`_${current.size - added.length} other alert(s) still active_`);
 
   const message = parts.join('\n\n');
-  const changed = added.length > 0 || resolved.length > 0;
   return {
     message,
-    state: { active: { ...Object.fromEntries(carried), ...Object.fromEntries(current) }, last_sent: message ? nowMs : (prev.last_sent || 0) },
-    dirty: changed || !!message
+    state: { active: { ...Object.fromEntries(carried), ...Object.fromEntries(current) }, last_sent: message ? nowMs : (prev.last_sent || 0) }
   };
 }
 
@@ -294,11 +303,21 @@ export default {
       if (!MUTE_CATEGORIES.includes(category)) return json({ error: 'unknown category' }, 400);
       if (muted !== undefined && typeof muted !== 'boolean') return json({ error: 'muted must be true or false' }, 400);
 
-      const { mute_prefs: mutes = {} } = await readStore(env, ['mute_prefs']);
-      // An explicit value is idempotent (safe to retry); without one it toggles, as before.
-      mutes[category] = muted ?? !mutes[category];
-      await writeStore(env, { mute_prefs: mutes });
-      return json({ success: true, mutes });
+      const path = '$.' + category;
+      try {
+        const row = await env.HEALTH_DB.prepare(`
+          INSERT INTO store (key, value) VALUES ('mute_prefs', json_set('{}', ?, json(COALESCE(?, 'true'))))
+          ON CONFLICT(key) DO UPDATE SET value = json_set(
+            store.value, ?, json(COALESCE(?, CASE WHEN json_extract(store.value, ?) THEN 'false' ELSE 'true' END))
+          )
+          RETURNING value`)
+          .bind(path, muted === undefined ? null : JSON.stringify(muted),
+                path, muted === undefined ? null : JSON.stringify(muted), path).first();
+        return json({ success: true, mutes: JSON.parse(row.value) });
+      } catch (err) {
+        console.error('Mute preference write failed:', err);
+        return json({ error: 'Could not save notification preference' }, 503);
+      }
     }
 
     if (url.pathname === '/') {
@@ -339,11 +358,12 @@ export default {
       const nowS = Math.floor(Date.now() / 1000);
       const ipv6 = ipv6Monitor(store.ipv6_data, nowS);
       const body = {
-        ...data,
-        pi5: { ...(data.pi5 || {}), ipv6_monitor: ipv6 },
+        ...Object.fromEntries(hosts.filter(h => h.id !== 'pi5' && data[h.id]).map(h => [h.id, data[h.id]])),
+        pi5: { ...(hosts.some(h => h.id === 'pi5') ? data.pi5 : {}), ipv6_monitor: ipv6 },
         _mutes: mutes,
         _alerts: [...collectAlerts(data, hosts, mutes), ...ipv6Alerts(ipv6, mutes, nowS)],
-        _vms: VM_DEFS.map(v => v.id)
+        _vms: hosts.filter(h => h.group === 'vms').map(h => h.id),
+        _vmNames: Object.fromEntries(hosts.filter(h => h.group === 'vms').map(h => [h.id, h.name]))
       };
       return json(body);
     }
@@ -372,25 +392,27 @@ export default {
     const now = new Date().toISOString();
     targets.forEach((h, i) => { data[h.id] = mergeHost(h, data[h.id], results[i], now); });
 
-    const writes = { dashboard_data: data };
+    await writeStore(env, { dashboard_data: data });
 
     if (notify && env.SLACK_WEBHOOK) {
       const alerts = collectAlerts(data, hosts, store.mute_prefs || {});
       const update = buildSlackUpdate(alerts, store.alert_state, Date.now());
       if (update.message) {
-        ctx.waitUntil(
-          fetch(env.SLACK_WEBHOOK, {
+        try {
+          const response = await fetch(env.SLACK_WEBHOOK, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: update.message })
-          }).then(r => { if (!r.ok) console.error(`Slack: HTTP ${r.status}`); })
-            .catch(err => console.error('Slack error:', err))
-        );
+            body: JSON.stringify({ text: update.message }),
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+          });
+          if (response.ok) await writeStore(env, { alert_state: update.state });
+          else console.error(`Slack: HTTP ${response.status}`);
+        } catch (err) {
+          console.error('Slack error:', err);
+        }
       }
-      if (update.dirty) writes.alert_state = update.state;
     }
 
-    await writeStore(env, writes);
     console.log(`fetchAndStore(${target}) ${Date.now() - started}ms, online: ` +
       targets.map((h, i) => `${h.name}=${results[i] ? 'up' : 'down'}`).join(' '));
     return data;
@@ -670,6 +692,7 @@ function clientMain() {
     const sys = pi.system || {}, st = pi.storage || {}, net = pi.network || {}, io = pi.io_speeds || {};
     const piOnline = pi._online !== false && !!pi.system;
     const vmIds = d._vms || Object.keys(d).filter(k => /^vm\d+$/.test(k)).sort();
+    const vmName = id => d._vmNames?.[id] || id.toUpperCase();
     // Average bytes/s since the previous poll, from health.sh's cumulative counters (worker.js counterRates).
     const rates = pi._rates || {};
     const rate = k => (Number.isFinite(rates[k]) ? rates[k] : null);
@@ -684,10 +707,10 @@ function clientMain() {
       // it is taken while health.sh itself runs, so the boot SSD always looked busy reading.
       .map(dk => ({ ...dk, rd: rate('disk.' + dk.id + '.read'), wr: rate('disk.' + dk.id + '.write') }));
 
-    const tunnels = vmIds.map((id, i) => {
-      const name = 'VM' + (i + 1);
+    const tunnels = vmIds.map(id => {
+      const name = vmName(id);
       const t = (net.tunnels || []).find(x => x.name === name);
-      const s = net['oci_vm' + (i + 1)] || '';
+      const s = net['oci_' + id] || '';
       const r = (pi._tunnel_rates || {})[name] || null;
       // `oci_vmN` strings: snapshots from health.sh before the structured fields
       return t ? { name, ip: t.ip, up: t.ping === 'REACHABLE', ms: t.latency_ms, hs: t.handshake_age_s, rx: t.rx_bytes, tx: t.tx_bytes, rate: r, endpoint: t.endpoint }
@@ -699,10 +722,10 @@ function clientMain() {
       const m = x.match(/^(\S+) \[RX:(\S+) TX:(\S+)\]/); return m ? { name: m[1], rx: m[2], tx: m[3], online: null } : null;
     }).filter(Boolean);
 
-    const vms = vmIds.map((id, i) => {
+    const vms = vmIds.map(id => {
       const v = d[id] || {}, vs = v.system || {}, vn = v.network || {}, cache = v.cache_stats || {};
       return {
-        id, name: 'VM' + (i + 1), host: v.hostname || id, online: v._online !== false && !!v.system, meta: v._meta,
+        id, name: vmName(id), host: v.hostname || id, online: v._online !== false && !!v.system, meta: v._meta,
         uptime: vs.uptime, load: vs.load, ram: num(vs.ram_pct), ram_u: num(vs.ram_u), ram_t: num(vs.ram_t),
         disk: num(vs.disk_pct), diskInfo: vs.disk_info, steal: num(vs.cpu_steal), stealTrend: v._trends?.steal || [], stealAt: v._trends?.at || [],
         oom: vs.oom_kills, oomVictims: vs.oom_victims,
@@ -728,7 +751,7 @@ function clientMain() {
       apps: pi.apps && Object.keys(pi.apps).length ? pi.apps : null, backups: pi.backups || null,
       containers: Array.isArray(pi.docker?.containers) ? pi.docker.containers : [],
       // VMs the load balancer sends Jellyfin to (health.env JELLYFIN_RELAYS); unset = every VM
-      jfRelays: pi.apps?.jellyfin?.relays?.length ? pi.apps.jellyfin.relays : vmIds.map((id, i) => 'VM' + (i + 1)),
+      jfRelays: pi.apps?.jellyfin?.relays?.length ? pi.apps.jellyfin.relays : vmIds.map(vmName),
     };
   }
 
@@ -753,7 +776,7 @@ function clientMain() {
   // Which hub node an alert belongs to, so tapping the alert opens the right place.
   function alertNode(a, m) {
     const t = a.text.toLowerCase();
-    const vm = m.vms.find(v => v.host === a.host || v.name === a.host);
+    const vm = m.vms.find(v => a.hostId ? v.id === a.hostId : v.host === a.host || v.name === a.host);
     if (vm) return vm.id;
     if (m.apps && (a.cat === 'services' || a.cat === 'network')) {
       if (/cloudflared/.test(t)) return 'svc:cf';
@@ -1362,7 +1385,10 @@ function clientMain() {
         rateStat('Upload', a.up_bps, 'to peers'),
         stat('Active', a.active, '', a.waiting ? a.waiting + ' waiting' : 'none waiting'),
       ]) : '') +
-      (a?.items?.length ? sec('Downloading') + list(a.items.map(i => `<div class="row"><div class="k">${esc(i.name)}<small>${esc(fmtBytes(i.size))} · ${esc(fmtRate(i.down_bps))}</small><div class="bar thin"><i style="width:${i.pct}%"></i></div></div><div class="v">${i.pct}%</div></div>`))
+      (a?.items?.length ? sec('Downloading') + list(a.items.map(i => {
+        const pct = typeof i.pct === 'number' && Number.isFinite(i.pct) ? Math.max(0, Math.min(100, i.pct)) : 0;
+        return `<div class="row"><div class="k">${esc(i.name)}<small>${esc(fmtBytes(i.size))} · ${esc(fmtRate(i.down_bps))}</small><div class="bar thin"><i style="width:${pct}%"></i></div></div><div class="v">${pct}%</div></div>`;
+      }))
         : '<p class="note">Nothing downloading. Downloads land on the boot SSD, then Sonarr or Radarr move them to WD or Toshiba.</p>') +
       sec('Server') + list([serviceRow(m, 'aria2c')]);
   }
@@ -1519,7 +1545,7 @@ function clientMain() {
         <div class="hbtns"><button class="ibtn" data-mutes aria-label="Notifications">${BELL}${mutedCount ? `<span class="badge">${mutedCount}</span>` : ''}</button>
         <button class="ibtn ${state.busy ? 'busy' : ''}" data-sync aria-label="Refresh now">${SYNC}</button></div></header>
       <div>
-        <div class="chips">${m.alerts.length ? m.alerts.map(a => `<button class="chip ${a.muted ? 'muted' : ''}" data-open="${esc(alertNode(a, m))}"><b>${esc((m.vms.find(v => v.host === a.host) || {}).name || a.host)}</b>${esc(a.text)}${a.muted ? '<i>muted</i>' : ''}</button>`).join('')
+        <div class="chips">${m.alerts.length ? m.alerts.map(a => `<button class="chip ${a.muted ? 'muted' : ''}" data-open="${esc(alertNode(a, m))}"><b>${esc((m.vms.find(v => a.hostId ? v.id === a.hostId : v.host === a.host) || {}).name || a.host)}</b>${esc(a.text)}${a.muted ? '<i>muted</i>' : ''}</button>`).join('')
           : '<span class="chip clear">No active alerts</span>'}</div>
         ${tabs}
         ${view === 'svc' ? svcMap(m, g) : hub(m, ns)}
@@ -1650,6 +1676,7 @@ function clientMain() {
     const { mutes } = await res.json();
     state.data._mutes = mutes;
     state.data._alerts = (state.data._alerts || []).map(a => ({ ...a, muted: !!mutes[a.cat] }));
+    render();
     toast((muted ? 'Muted ' : 'Unmuted ') + catName(cat).toLowerCase() + ' alerts');
   }
 
@@ -1660,7 +1687,7 @@ function clientMain() {
     if (t.hasAttribute('data-view')) { setView(t.dataset.view); return render(); }
     // an alert chip shows its node on the map it lives on
     if (t.classList.contains('chip') && !/^(svc|disk):/.test(t.dataset.open)) setView('net');
-    if (t.hasAttribute('data-mute')) { const on = t.getAttribute('aria-checked') !== 'true'; t.setAttribute('aria-checked', on); setMute(t.dataset.mute, on); }
+    if (t.hasAttribute('data-mute')) { const on = t.getAttribute('aria-checked') !== 'true'; setMute(t.dataset.mute, on); }
     else if (t.hasAttribute('data-open')) go(t.dataset.open);
     else if (t.hasAttribute('data-back')) back();
     else if (t.hasAttribute('data-mutes')) go('notifications');
