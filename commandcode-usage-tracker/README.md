@@ -117,16 +117,16 @@ cd commandcode-usage-tracker
 # 2. Install the deploy CLI
 npm install
 
-# 3. Create the D1 database and bootstrap the schema
-npx wrangler d1 create cc-usage-db
-# → paste the returned database_id into wrangler.toml
+# 3. Bootstrap the D1 schema. wrangler.toml already binds the live cc-usage-db;
+#    for your own instance run `npx wrangler d1 create cc-usage-db` first and
+#    paste the returned database_id into wrangler.toml.
 npm run db:init        # runs schema.sql against the remote cc-usage-db
 
 # 4. Set production secrets (Dashboard → Worker → Settings → Variables and Secrets)
 #    ADMIN_USER, ADMIN_PASS, CC_COOKIE, CC_API_KEY  (+ optional CC_PLAN, PLAN_PAID_USD)
 
 # 5. Deploy (cron triggers the first sync automatically)
-npm run deploy
+npm run deploy         # deploys the cc-tracker worker, custom domain only
 
 # Local development (uses .dev.vars for secrets):
 cp .dev.vars.example .dev.vars   # then fill in your values
@@ -144,11 +144,11 @@ npm run dev
 | `PLAN_PAID_USD` *(optional)* | Same (plain variable) | What you actually pay per month, if it differs from docs price + 7.8 % fee |
 | D1 binding `DB` | `wrangler.toml` → `cc-usage-db` | Case-sensitive binding name |
 
-Optional hardening used in production (Cloudflare dashboard, not in code):
+Hardening used in production:
 
-- **WAF geo-block** — custom rule blocking non-home-country traffic to the tracker's hostname.
-- **Rate limiting** — e.g. 7 requests / 10 s per IP on the tracker hostname.
-- **Disable `*.workers.dev` route** — otherwise the default Workers URL bypasses the custom-domain WAF rules.
+- **In `wrangler.toml`** — `workers_dev = false` and `preview_urls = false` keep the tracker on its custom domain only; the default `*.workers.dev` URL would bypass the WAF rules below, and a deploy re-enables it unless these stay in the config. `keep_vars = true` stops a deploy from deleting dashboard-set variables such as `ADMIN_USER`.
+- **WAF geo-block** (Cloudflare dashboard) — custom rule blocking non-home-country traffic to the tracker's hostname.
+- **Rate limiting** (Cloudflare dashboard) — e.g. 7 requests / 10 s per IP on the tracker hostname.
 
 ## API reference
 
