@@ -448,11 +448,19 @@ export default {
             && body.windowLimits.fiveHour && body.windowLimits.weekly
             && Number(body.windowLimits.fiveHour.cap) > 0 && Number(body.windowLimits.weekly.cap) > 0) {
             const wlIn = body.windowLimits;
+            const numOrNull = (v) => (v === null || v === undefined || !Number.isFinite(Number(v))) ? null : Number(v);
+            const grantedIn = numOrNull(wlIn.monthlyGranted);
+            // Bookmarklets generated before this build sent credits.monthlyCredits
+            // (the remaining balance) as monthlyUsed, so read that field as remaining.
+            const remainingIn = numOrNull(wlIn.monthlyRemaining) !== null
+              ? numOrNull(wlIn.monthlyRemaining)
+              : numOrNull(wlIn.monthlyUsed);
             await setMeta(env.DB, "window_limits_json", JSON.stringify({
               fiveHour: { used: Number(wlIn.fiveHour.used) || 0, cap: Number(wlIn.fiveHour.cap) || 0, resetAt: Number(wlIn.fiveHour.resetAt) || 0 },
               weekly: { used: Number(wlIn.weekly.used) || 0, cap: Number(wlIn.weekly.cap) || 0, resetAt: Number(wlIn.weekly.resetAt) || 0 },
-              monthlyUsed: Number(wlIn.monthlyUsed) || 0,
-              monthlyGranted: (wlIn.monthlyGranted !== null && wlIn.monthlyGranted !== undefined) ? Number(wlIn.monthlyGranted) : null,
+              monthlyUsed: (grantedIn !== null && remainingIn !== null) ? Number(Math.max(0, grantedIn - remainingIn).toFixed(6)) : null,
+              monthlyRemaining: remainingIn,
+              monthlyGranted: grantedIn,
               fetchedAt: Date.now(),
               source: "bookmarklet-push"
             }));
@@ -1478,11 +1486,17 @@ async function fetchCcWindowLimits(cookieHeader, env, authProbe) {
     const wl = d && d.windowLimits;
     if (!wl || !wl.fiveHour || !wl.weekly) return null;
     const c = d.credits || {};
+    // credits.monthlyCredits is the REMAINING balance, not usage: commandcode.ai
+    // passes it to its meter as monthlyCreditsRemaining and computes
+    // used = granted - remaining. Reading it as "used" inverted the pool display.
+    const granted = Number(c.monthlyCreditsGranted) || null;
+    const remaining = Number(c.monthlyCredits) || 0;
     return {
       fiveHour: { used: Number(wl.fiveHour.used) || 0, cap: Number(wl.fiveHour.cap) || 0, resetAt: Number(wl.fiveHour.resetAt) || 0 },
       weekly: { used: Number(wl.weekly.used) || 0, cap: Number(wl.weekly.cap) || 0, resetAt: Number(wl.weekly.resetAt) || 0 },
-      monthlyUsed: Number(c.monthlyCredits) || 0,
-      monthlyGranted: Number(c.monthlyCreditsGranted) || null,
+      monthlyUsed: granted !== null ? Number(Math.max(0, granted - remaining).toFixed(6)) : null,
+      monthlyRemaining: remaining,
+      monthlyGranted: granted,
       fetchedAt: Date.now()
     };
   };
@@ -1543,6 +1557,23 @@ async function fetchCcByModelPeriod(db, cookieHeader, authProbe) {
       }))
     };
   } catch (_) { return null; }
+}
+
+// Normalizes the monthly pool of a window-limits snapshot. credits.monthlyCredits
+// is the remaining balance, so used = granted - remaining. Snapshots written
+// before this build stored that balance as monthlyUsed; a snapshot without
+// monthlyRemaining is read as that legacy shape.
+function normalizeMonthlyPool(wl) {
+  if (!wl) return null;
+  const granted = Number(wl.monthlyGranted) || null;
+  const raw = (wl.monthlyRemaining !== null && wl.monthlyRemaining !== undefined) ? wl.monthlyRemaining : wl.monthlyUsed;
+  if (raw === null || raw === undefined) return { used: null, remaining: null, granted };
+  const remaining = Number(raw) || 0;
+  return {
+    used: granted !== null ? Number(Math.max(0, granted - remaining).toFixed(6)) : null,
+    remaining,
+    granted
+  };
 }
 
 function computeRollingWindows(ledgerMap, catalogMap, plan, windowLimits, byModelPeriod) {
@@ -1710,10 +1741,12 @@ function computeRollingWindows(ledgerMap, catalogMap, plan, windowLimits, byMode
       .slice(0, 12);
   }
 
+  const monthly = normalizeMonthlyPool(windowLimits);
+
   return {
     fiveHour: overrideWindow(fiveHourBase, windowLimits && windowLimits.fiveHour, FIVE_HOURS_MS),
     weekly: Object.assign(overrideWindow(weeklyBase, windowLimits && windowLimits.weekly, SEVEN_DAYS_MS), { topModels: topModelsPeriod }),
-    monthlyPool: windowLimits ? { used: windowLimits.monthlyUsed || 0, granted: windowLimits.monthlyGranted || monthlyPool } : null,
+    monthlyPool: monthly ? { used: monthly.used, remaining: monthly.remaining, granted: monthly.granted || monthlyPool } : null,
     // When the cached snapshot was captured - the UI shows its age, so a bar that
     // could not be refreshed (dead cookie) is visibly stale instead of "exact".
     windowLimitsFetchedAt: (windowLimits && Number(windowLimits.fetchedAt)) ? Number(windowLimits.fetchedAt) : null
@@ -2292,13 +2325,22 @@ function lookupCatalogModel(model, catalogMap, syncErrors = [], memo = null, rep
       return v;
     }
   }
+  // A "-free" id is a free variant and CC bills it 0 credits (by-model reports
+  // creditsTotal 0 for meta/muse-ember-1.1:free). The plan docs only list some
+  // free variants, so an unlisted one must not borrow its paid base model's
+  // allowance through the fuzzy pass, nor fall back to the 1x pool as unmapped.
+  if (slug.endsWith("-free")) {
+    const free = { slug, name: slug, in: 0, out: 0, cache: 0, monthlyCapUsd: 0, isFree: true };
+    if (memo) memo.set(slug, free);
+    return free;
+  }
   // Fuzzy pass: only a catalog key (or official id) that is a whole-token prefix
   // of the usage slug, followed by nothing but release tags ("-latest", "-exp",
-  // "-preview", "-free", dates/build numbers). The old two-way prefix match let a
+  // "-preview", dates/build numbers). The old two-way prefix match let a
   // short slug ("gpt-5") pick the LONGEST unrelated key that extends it, and let
   // a variant ("-fast", "-highspeed") borrow its base model's cap - variants are
   // separate models with their own credits.
-  const RELEASE_TAG_SUFFIX = /^(-(latest|exp|preview|free|\d+[a-z]?))+$/;
+  const RELEASE_TAG_SUFFIX = /^(-(latest|exp|preview|\d+[a-z]?))+$/;
   let best = null;
   let bestLen = -1;
   for (const [k, v] of Object.entries(catalogMap || {})) {
@@ -2467,10 +2509,56 @@ async function getDashboardAggregates(db, edgeColo = "UNKNOWN", opts = {}) {
       net_plan_savings_usd: netPlanSavings,
       leverage_multiplier: leverage,
       reconciled_requests: Number(r.reconciled_requests || 0),
+      cycle_part: r.cycle_part || null,
       role: cat.role || null
     };
   };
-  const enrichedRows = rawRows.map(enrichRow);
+  const billingSummary = safeJsonParse(metaMap.billing_summary_json, null);
+  // Billing cycle from the summary (falls back to a rolling 30-day window). The
+  // summary only carries periodStart, so the end is one calendar month later.
+  const periodStartMs = (billingSummary && billingSummary.periodStart)
+    ? new Date(billingSummary.periodStart).getTime()
+    : (Date.now() - 30 * 86400000);
+  const cycleStartDateIst = istDateStr(periodStartMs);
+  const cycleStartHourIst = new Date(periodStartMs + IST_OFFSET_MS).getUTCHours();
+
+  // The billing period starts at a timestamp, not an IST date, so the boundary
+  // day's rollup mixes this cycle's requests with the previous cycle's. Split it
+  // by IST hour so cycle totals only count what CC bills to this period.
+  const boundaryHourly = (cycleStartHourIst > 0 && cycleStartDateIst >= rollupCutoffIst)
+    ? ((await db.prepare(`SELECT usage_date, usage_hour, model, requests_count, failed_wasted_count, tokens_in_total, tokens_in_fresh, tokens_cached, tokens_out, plan_cost, input_cost, cache_cost, output_cost, credits_consumed, reconciled_requests FROM cc_hourly_model_usage WHERE usage_date = ?`).bind(cycleStartDateIst).all()).results || [])
+    : [];
+  const SUM_FIELDS = ["requests_count", "failed_wasted_count", "tokens_in_total", "tokens_in_fresh", "tokens_cached", "tokens_out", "plan_cost", "input_cost", "cache_cost", "output_cost", "reconciled_requests"];
+  const splitByModel = new Map();
+  for (const h of boundaryHourly) {
+    const part = Number(h.usage_hour) >= cycleStartHourIst ? "in" : "pre";
+    const key = `${h.model}|${part}`;
+    let acc = splitByModel.get(key);
+    if (!acc) {
+      acc = { usage_date: h.usage_date, model: h.model, credits_consumed: 0, deriveCredits: false, cycle_part: part };
+      for (const f of SUM_FIELDS) acc[f] = 0;
+      splitByModel.set(key, acc);
+    }
+    for (const f of SUM_FIELDS) acc[f] += Number(h[f] || 0);
+    const cr = Number(h.credits_consumed);
+    if (!Number.isFinite(cr) || cr < 0) acc.deriveCredits = true;
+    else acc.credits_consumed += cr;
+  }
+  for (const acc of splitByModel.values()) {
+    if (acc.deriveCredits) acc.credits_consumed = -1;
+  }
+  const rowsForEnrich = [];
+  for (const r of rawRows) {
+    if (r.usage_date !== cycleStartDateIst) { rowsForEnrich.push(r); continue; }
+    const inRow = splitByModel.get(`${r.model}|in`);
+    const preRow = splitByModel.get(`${r.model}|pre`);
+    const hourlyReqs = (inRow ? inRow.requests_count : 0) + (preRow ? preRow.requests_count : 0);
+    // Only trust the split when the hourly buckets cover the whole daily row.
+    if ((!inRow && !preRow) || hourlyReqs !== Number(r.requests_count || 0)) { rowsForEnrich.push(r); continue; }
+    if (preRow && preRow.requests_count > 0) rowsForEnrich.push(preRow);
+    if (inRow && inRow.requests_count > 0) rowsForEnrich.push(inRow);
+  }
+  const enrichedRows = rowsForEnrich.map(enrichRow);
   // Compact hourly rows: [date, hour, model, requests, failed, tokens_total,
   // tokens_in_total, tokens_cached, plan_cost, credits, real_usd, net_savings,
   // pool_drain_pct, reconciled]. Per-model constants (cap, burn, role) come from
@@ -2483,7 +2571,6 @@ async function getDashboardAggregates(db, edgeColo = "UNKNOWN", opts = {}) {
       r4(e.effective_real_usd), r4(e.net_plan_savings_usd), e.pool_drain_pct, e.reconciled_requests];
   }) : null;
 
-  const billingSummary = safeJsonParse(metaMap.billing_summary_json, null);
   const savedLatencies = safeJsonParse(metaMap.last_latencies_json, {});
   const counts = safeJsonParse(metaMap.table_counts_json, {});
 
@@ -2493,11 +2580,7 @@ async function getDashboardAggregates(db, edgeColo = "UNKNOWN", opts = {}) {
   const byModelPeriod = safeJsonParse(metaMap.cc_by_model_json, null);
   const rollingWindows = computeRollingWindows(ledgerMap, catalogMap, plan, windowLimits, byModelPeriod);
 
-  // Billing cycle from the summary (falls back to a rolling 30-day window). The
-  // summary only carries periodStart, so the end is one calendar month later.
-  const periodStartMs = (billingSummary && billingSummary.periodStart)
-    ? new Date(billingSummary.periodStart).getTime()
-    : (Date.now() - 30 * 86400000);
+  // Billing cycle end (periodStart is computed above, with the boundary split).
   let periodEndMs;
   if (billingSummary && billingSummary.periodEnd) {
     periodEndMs = new Date(billingSummary.periodEnd).getTime();
@@ -2508,13 +2591,13 @@ async function getDashboardAggregates(db, edgeColo = "UNKNOWN", opts = {}) {
     periodEndMs = periodStartMs + 30 * 86400000;
   }
   const cycleLengthDays = Math.max(1, Math.round((periodEndMs - periodStartMs) / 86400000));
-  const cycleStartDateIst = istDateStr(periodStartMs);
   const daysElapsed = Math.max(0, (Date.now() - periodStartMs) / 86400000);
   // Cycle end reached: 0 days left (never force to 1; the UI falls back via ?? not ||).
   const daysLeft = Math.max(0, Math.ceil((periodEndMs - Date.now()) / 86400000));
 
   // Rows belonging to the active billing cycle, for cycle-level break-even & ROI.
-  const cycleRows = enrichedRows.filter(r => r.usage_date >= cycleStartDateIst);
+  // The boundary day's "pre" half belongs to the previous period.
+  const cycleRows = enrichedRows.filter(r => r.usage_date >= cycleStartDateIst && r.cycle_part !== "pre");
   const cyclePoolUsedPct = Number(Math.min(100, cycleRows.reduce((s, r) => s + Number(r.pool_drain_pct || 0), 0)).toFixed(1));
   const cyclePoolRemainingPct = Number(Math.max(0, 100 - cyclePoolUsedPct).toFixed(1));
   const poolRemainingRealUsd = Number(((cyclePoolRemainingPct / 100) * paidUsd).toFixed(2));
@@ -2591,8 +2674,13 @@ async function getDashboardAggregates(db, edgeColo = "UNKNOWN", opts = {}) {
   const activeAlerts = syncErrors
     .map(e => ({ ...e, alertKey: e.alertKey || makeAlertKey(e) }))
     .filter(e => !dismissedMap[e.alertKey] || dismissedMap[e.alertKey] <= nowMs);
+  // The banner only covers models burning credits in the CURRENT billing cycle:
+  // an off-plan model used in an earlier cycle keeps its own "Unmapped (pool $)"
+  // row badge, but it cannot affect this cycle's numbers, so it stops re-raising
+  // the banner on every load until its rows age out.
+  const cycleModelSet = new Set(cycleRows.map(r => r.model));
   const unmappedModels = [...new Set((lookupWarnings || [])
-    .filter(e => e.source === "MISSING_MODEL_CATALOG")
+    .filter(e => e.source === "MISSING_MODEL_CATALOG" && cycleModelSet.has(e.model))
     .map(e => e.model))].sort();
   // The banner's UNMAPPED line is derived per load, so it carries its own key
   // (tied to the exact model set) and honours the same 24h dismissal map.
@@ -2628,6 +2716,7 @@ async function getDashboardAggregates(db, edgeColo = "UNKNOWN", opts = {}) {
       fiveHourCredits: plan ? plan.fiveHourCredits : null,
       weeklyCredits: plan ? plan.weeklyCredits : null,
       cycleStartDateIst,
+      cycleBoundaryHourIst: cycleStartHourIst,
       cycleStartIso: (billingSummary && billingSummary.periodStart) ? billingSummary.periodStart : null,
       cycleEndIso: new Date(periodEndMs).toISOString(),
       cycleFromSummary: Boolean(billingSummary && billingSummary.periodStart),
@@ -3511,6 +3600,8 @@ function renderDashboardHtml(initialData) {
       if (!tw) return { rows, estimatedDates: [] };
       const exactFrom = rawData.hourlyExactFrom || '9999-99-99';
       const H = hourlyData || [];
+      const bDate = planSummary().cycleStartDateIst || null;
+      const bHour = Number(planSummary().cycleBoundaryHourIst || 0);
       const byKey = new Map();
       const profAll = new Array(24).fill(0);
       const profModel = {};
@@ -3520,11 +3611,16 @@ function renderDashboardHtml(initialData) {
         profAll[hr] += req;
         (profModel[m] || (profModel[m] = new Array(24).fill(0)))[hr] += req;
         if (!tw.hours.has(hr)) continue;
-        const k = d + '|' + m;
-        const a = byKey.get(k) || { req: 0, failed: 0, tt: 0, tin: 0, tc: 0, plan: 0, cr: 0, real: 0, net: 0, pool: 0, rec: 0 };
-        a.req += req; a.failed += h[4]; a.tt += h[5]; a.tin += h[6]; a.tc += h[7];
-        a.plan += h[8]; a.cr += h[9]; a.real += h[10]; a.net += h[11]; a.pool += h[12]; a.rec += h[13];
-        byKey.set(k, a);
+        // The cycle boundary day is split into this cycle's hours and the previous
+        // cycle's, so a split row must aggregate only its own side of the hour.
+        const parts = (d === bDate && bHour > 0) ? ['all', hr >= bHour ? 'in' : 'pre'] : ['all'];
+        for (const part of parts) {
+          const k = d + '|' + m + '|' + part;
+          const a = byKey.get(k) || { req: 0, failed: 0, tt: 0, tin: 0, tc: 0, plan: 0, cr: 0, real: 0, net: 0, pool: 0, rec: 0 };
+          a.req += req; a.failed += h[4]; a.tt += h[5]; a.tin += h[6]; a.tc += h[7];
+          a.plan += h[8]; a.cr += h[9]; a.real += h[10]; a.net += h[11]; a.pool += h[12]; a.rec += h[13];
+          byKey.set(k, a);
+        }
       }
       const share = (prof) => {
         const total = prof.reduce((x, y) => x + y, 0);
@@ -3546,7 +3642,7 @@ function renderDashboardHtml(initialData) {
       const out = [];
       for (const r of rows) {
         if (r.usage_date >= exactFrom) {
-          const a = byKey.get(r.usage_date + '|' + r.model);
+          const a = byKey.get(r.usage_date + '|' + r.model + '|' + (r.cycle_part || 'all'));
           if (!a || a.req <= 0) continue;
           out.push({ ...r, requests_count: a.req, failed_wasted_count: a.failed, tokens_total: a.tt,
             tokens_in_total: a.tin, tokens_cached: a.tc, plan_cost: a.plan, credits_consumed: a.cr,
@@ -3607,7 +3703,7 @@ function renderDashboardHtml(initialData) {
         minDate = document.getElementById(fromId).value || '0000-00-00';
         maxDate = document.getElementById(toId).value || '9999-99-99';
       }
-      return rows.filter(r => r.usage_date >= minDate && r.usage_date <= maxDate && (modelSel === 'all' || r.model === modelSel));
+      return rows.filter(r => r.usage_date >= minDate && r.usage_date <= maxDate && (modelSel === 'all' || r.model === modelSel) && !(period === 'cycle' && r.cycle_part === 'pre'));
     }
 
     function renderHeaderAndAlerts() {
@@ -3692,6 +3788,12 @@ function renderDashboardHtml(initialData) {
       // Window diagnostics: authoritative CC window state + usage-feed coverage.
       const cov = rawData.lastSyncCoverage || null;
       const monthlyPool = rw.monthlyPool || null;
+      const monthlyPoolTxt = (mp) => {
+        const left = (mp.remaining === null || mp.remaining === undefined) ? null : Number(mp.remaining).toFixed(2) + ' left';
+        const used = (mp.used === null || mp.used === undefined) ? null : Number(mp.used).toFixed(2) + ' used';
+        if (used && left) return used + ', ' + left + ' of ' + mp.granted;
+        return used || left || 'unavailable';
+      };
       const diagEl = document.getElementById('windowDiagText');
       if (diagEl) {
         const live = w7.windowSource === 'cc-billing-limits';
@@ -3702,7 +3804,7 @@ function renderDashboardHtml(initialData) {
           : (w7.windowExpired ? 'expired CC snapshot + ledger since reset (fetched ' + wlAgeTxt + ')' : 'local ledger estimate');
         diagEl.innerHTML =
           'Bar source: <strong>' + escHtml(liveTxt) + '</strong> | ' +
-          'Monthly pool: <strong>' + (monthlyPool ? (Number(monthlyPool.used).toFixed(2) + ' / ' + monthlyPool.granted + ' credits') : '-') + '</strong> | ' +
+          'Monthly pool: <strong>' + (monthlyPool ? monthlyPoolTxt(monthlyPool) + ' credits' : '-') + '</strong> | ' +
           'Usage feed: last sync fetched <strong>' + (cov ? (cov.totalFetched ?? 0) : 0) + '</strong> requests' +
           (cov && cov.gapSuspected ? ' | <strong style="color:var(--amber)">GAP: more than 100 requests since the previous sync' + (cov.reconciledRequests ? ' - ' + cov.reconciledRequests + ' reconciled from CC per-model totals (estimated tokens/cost).' : ' - reconciling once CC per-model totals are available.') + '</strong>' : '');
       }
@@ -3819,7 +3921,7 @@ function renderDashboardHtml(initialData) {
         ? '<tr><td colspan="10" style="text-align:center;color:var(--muted);">No date-wise rows for selected range (' + trendPeriod.toUpperCase() + ').</td></tr>'
         : filtered.map(r => {
             const burnTxt = r.is_free_model ? 'Free' : ((r.credit_burn_per_usd !== null && r.credit_burn_per_usd !== undefined) ? (Number(r.credit_burn_per_usd).toFixed(2) + 'x') : '-');
-            return '<tr><td>' + escHtml(r.usage_date) + (r.estimated ? ' <span title="No time of day stored for this date: share of the day estimated from your hour-of-day pattern." style="color:var(--amber)">≈</span>' : '') + '</td><td>' + escHtml(r.model) + '</td><td>' + r.requests_count + '</td><td>' + r.failed_wasted_count + '</td><td>' + fmtNum(r.tokens_total) + '</td><td>' + pctOf(r.tokens_cached, r.tokens_in_total) + '</td><td><strong>' + fmtUsd(r.plan_cost) + '</strong></td><td><strong>' + burnTxt + '</strong></td><td><strong>' + Number(r.credits_consumed || 0).toFixed(2) + ' cr</strong></td><td>' + fmtUsd(r.effective_real_usd) + '</td></tr>';
+            return '<tr><td>' + escHtml(r.usage_date) + (r.estimated ? ' <span title="No time of day stored for this date: share of the day estimated from your hour-of-day pattern." style="color:var(--amber)">≈</span>' : '') + (r.cycle_part === 'pre' ? ' <span title="Requests from before the current billing period started: this IST day spans two periods." style="color:var(--muted)">prev. cycle</span>' : '') + '</td><td>' + escHtml(r.model) + '</td><td>' + r.requests_count + '</td><td>' + r.failed_wasted_count + '</td><td>' + fmtNum(r.tokens_total) + '</td><td>' + pctOf(r.tokens_cached, r.tokens_in_total) + '</td><td><strong>' + fmtUsd(r.plan_cost) + '</strong></td><td><strong>' + burnTxt + '</strong></td><td><strong>' + Number(r.credits_consumed || 0).toFixed(2) + ' cr</strong></td><td>' + fmtUsd(r.effective_real_usd) + '</td></tr>';
           }).join('');
     }
 
@@ -3978,7 +4080,7 @@ function renderDashboardHtml(initialData) {
       // RUN IT WHILE commandcode.ai IS OPEN AND LOGGED IN on that device/browser.
       // void() wrapper so iOS Safari doesn't blank the page; per-endpoint statuses
       // are reported in the alert so any failure leg is visible instantly.
-      const bm = "javascript:void((async()=>{try{const u=prompt('Tracker username:','" + bmUser + "');if(!u)return;const p=prompt('Tracker password:');if(!p)return;const st=[];let byModel=null;let bmWin=null;try{const b=await fetch('https://api.commandcode.ai/internal/usage/by-model',{credentials:'include'});st.push('by-model:'+b.status);if(b.ok){const bd=await b.json();if(bd&&Array.isArray(bd.data)){byModel=bd.data;bmWin=bd.window||null;}}}catch(e){st.push('by-model:ERR');}let d={usages:[]};try{const r=await fetch('https://api.commandcode.ai/internal/usage?limit=100',{credentials:'include'});st.push('usage:'+r.status);if(r.ok){d=await r.json();}}catch(e){st.push('usage:ERR');}let wl=null;try{const w=await fetch('https://api.commandcode.ai/internal/billing/credits',{credentials:'include'});st.push('bars:'+w.status);if(w.ok){const wd=await w.json();if(wd&&wd.windowLimits&&wd.windowLimits.fiveHour&&wd.windowLimits.weekly){wl={fiveHour:wd.windowLimits.fiveHour,weekly:wd.windowLimits.weekly,monthlyUsed:(wd.credits&&wd.credits.monthlyCredits)||0,monthlyGranted:(wd.credits&&wd.credits.monthlyCreditsGranted)||null,ts:Date.now()};}}}catch(e){st.push('bars:ERR');}const s=await fetch('" + origin + "/api/push',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p,usages:d.usages||[],windowLimits:wl,byModel:byModel,byModelWindow:bmWin})});st.push('push:'+s.status);const j=await s.json();alert(s.ok?('CC Tracker pushed ['+st.join(', ')+'] +'+(j.newRecordsCount||0)+' new requests'+(wl?' + live bars':'')+(byModel?' + by-model':'')):('Push failed: '+(j.error||s.status)+' ['+st.join(', ')+']'));}catch(e){alert('Sync failed: '+e.message);}})());";
+      const bm = "javascript:void((async()=>{try{const u=prompt('Tracker username:','" + bmUser + "');if(!u)return;const p=prompt('Tracker password:');if(!p)return;const st=[];let byModel=null;let bmWin=null;try{const b=await fetch('https://api.commandcode.ai/internal/usage/by-model',{credentials:'include'});st.push('by-model:'+b.status);if(b.ok){const bd=await b.json();if(bd&&Array.isArray(bd.data)){byModel=bd.data;bmWin=bd.window||null;}}}catch(e){st.push('by-model:ERR');}let d={usages:[]};try{const r=await fetch('https://api.commandcode.ai/internal/usage?limit=100',{credentials:'include'});st.push('usage:'+r.status);if(r.ok){d=await r.json();}}catch(e){st.push('usage:ERR');}let wl=null;try{const w=await fetch('https://api.commandcode.ai/internal/billing/credits',{credentials:'include'});st.push('bars:'+w.status);if(w.ok){const wd=await w.json();if(wd&&wd.windowLimits&&wd.windowLimits.fiveHour&&wd.windowLimits.weekly){wl={fiveHour:wd.windowLimits.fiveHour,weekly:wd.windowLimits.weekly,monthlyRemaining:(wd.credits&&wd.credits.monthlyCredits)||0,monthlyGranted:(wd.credits&&wd.credits.monthlyCreditsGranted)||null,ts:Date.now()};}}}catch(e){st.push('bars:ERR');}const s=await fetch('" + origin + "/api/push',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p,usages:d.usages||[],windowLimits:wl,byModel:byModel,byModelWindow:bmWin})});st.push('push:'+s.status);const j=await s.json();alert(s.ok?('CC Tracker pushed ['+st.join(', ')+'] +'+(j.newRecordsCount||0)+' new requests'+(wl?' + live bars':'')+(byModel?' + by-model':'')):('Push failed: '+(j.error||s.status)+' ['+st.join(', ')+']'));}catch(e){alert('Sync failed: '+e.message);}})());";
       const done = () => { msg.textContent = 'Bookmarklet copied! Run it while commandcode.ai is OPEN + logged in. Alert shows per-endpoint statuses (usage / bars / by-model / push).'; };
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(bm).then(done).catch(() => fallbackCopyBookmarklet(bm, msg));
