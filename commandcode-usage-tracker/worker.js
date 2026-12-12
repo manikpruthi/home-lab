@@ -2938,1320 +2938,1362 @@ function renderDashboardHtml(initialData) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Command Code Usage Tracker</title>
-  <style>
-    :root {
-      --bg: #0b0f17;
-      --card: #151c28;
-      --border: #263147;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --green: #22c55e;
-      --amber: #f59e0b;
-      --red: #ef4444;
-      --purple: #a855f7;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      padding: 16px;
-      max-width: 1340px;
-      margin: 0 auto;
-    }
-    header {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-      padding-bottom: 14px;
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 16px;
-    }
-    .title-group h1 { font-size: 1.35rem; font-weight: 700; }
-    .sync-meta { font-size: 0.82rem; color: var(--muted); margin-top: 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .badge { padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 0.74rem; display: inline-block; }
-    .badge-ok { background: rgba(34,197,94,0.15); color: var(--green); }
-    .badge-amber { background: rgba(245,158,11,0.18); color: var(--amber); }
-    .badge-err { background: rgba(239,68,68,0.2); color: var(--red); }
-    .badge-purple { background: rgba(168,85,247,0.18); color: #c084fc; }
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="color-scheme" content="dark" />
+<title>Command Code Usage Tracker</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0b0c;
+    --rail: #111113;
+    --surface: #151517;
+    --surface-2: #1c1c1f;
+    --line: #26262a;
+    --line-soft: #1e1e21;
+    --fg: #f1f1f2;
+    --muted: #9a9aa2;
+    --faint: #6f6f76;
+    --track: #232327;
+    --accent: #2dd4bf;
+    --warn: #f5a524;
+    --over: #f2555a;
+    --radius: 6px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  /* Nothing on any page is meant to scroll sideways (wide tables scroll inside
+     their own wrapper), and an open tooltip must never shift the page either. */
+  html { overflow-x: hidden; -webkit-text-size-adjust: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  [hidden] { display: none !important; }
+  .muted { color: var(--muted); }
+  .pos { color: var(--accent); }
+  .neg { color: var(--warn); }
+  .txt { text-align: left; }
 
-    /* Blended Navigation Tab Bar */
-    .nav-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-      background: rgba(21, 28, 40, 0.75);
-      padding: 6px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-    }
-    button {
-      background: var(--accent);
-      color: #0f172a;
-      border: none;
-      padding: 8px 14px;
-      border-radius: 8px;
-      font-weight: 600;
-      cursor: pointer;
-      font-size: 0.84rem;
-      transition: all 0.15s ease;
-    }
-    button.secondary { background: var(--card); color: var(--text); border: 1px solid var(--border); }
-    button.tab-btn { background: transparent; color: var(--muted); border: 1px solid transparent; padding: 7px 13px; }
-    button.tab-btn:hover { color: var(--text); background: rgba(255,255,255,0.04); }
-    button.tab-btn.active { background: var(--accent); color: #0f172a; font-weight: 700; }
-    button.period-btn.active { background: var(--accent); color: #0f172a; border-color: var(--accent); }
-    button.sm { padding: 3px 8px; font-size: 0.72rem; border-radius: 6px; }
+  /* ---------- Shell ---------- */
+  .app {
+    display: grid;
+    grid-template-columns: 216px minmax(0, 1fr);
+    align-items: start;
+    min-height: 100vh;
+    /* Paints the rail column full height while the rail itself stays sticky. */
+    background: linear-gradient(to right, var(--rail) 215px, var(--line) 215px, var(--line) 216px, var(--bg) 216px);
+  }
+  .rail {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-height: 100vh;
+    padding: 18px 14px;
+  }
+  .brand-name { font-size: 14px; font-weight: 600; }
+  .brand-sub { margin-top: 4px; font-size: 12px; color: var(--muted); }
+  .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--accent); vertical-align: 1px; }
+  .dot.err { background: var(--over); }
+  .nav { display: flex; flex-direction: column; gap: 2px; }
+  .nav-btn {
+    appearance: none; background: transparent; border: 1px solid transparent; border-radius: var(--radius);
+    color: var(--muted); font: inherit; font-size: 13px; text-align: left; padding: 7px 9px; cursor: pointer;
+  }
+  .nav-btn:hover { color: var(--fg); background: var(--surface-2); }
+  .nav-btn[aria-current="page"] { color: var(--fg); background: var(--surface); border-color: var(--line); font-weight: 600; }
+  .rail-spacer { flex: 1; }
+  .quota { display: flex; flex-direction: column; gap: 13px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .q-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; }
+  .q-label { color: var(--muted); }
+  .q-val { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .q-bar { height: 4px; margin: 6px 0 5px; background: var(--track); border-radius: 2px; overflow: hidden; }
+  .q-bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+  .q-foot { font-size: 11.5px; color: var(--faint); }
+  .rail-btn {
+    appearance: none; width: 100%; background: var(--surface); color: var(--fg); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 7px 10px; font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .rail-btn:hover { background: var(--surface-2); }
 
-    /* Dismissible 24h Error Banner on Main Page */
-    .error-banner {
-      display: none;
-      background: rgba(239, 68, 68, 0.12);
-      border: 1px solid var(--red);
-      color: #fca5a5;
-      padding: 12px 14px;
-      border-radius: 10px;
-      margin-bottom: 16px;
-      font-size: 0.82rem;
-    }
-    .error-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 8px; }
-    .alert-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid rgba(239,68,68,0.25); }
+  .main { min-width: 0; padding: 20px 24px 36px; }
+  .head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 20px; margin-bottom: 16px; }
+  .page-title { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+  .page-sub { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
-    .tab-pane { display: none; }
-    .tab-pane.active { display: block; }
+  /* ---------- Controls ---------- */
+  .seg { display: inline-flex; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .seg button {
+    appearance: none; background: transparent; border: 0; border-right: 1px solid var(--line);
+    color: var(--muted); font: inherit; font-size: 12.5px; padding: 6px 11px; cursor: pointer;
+  }
+  .seg button:last-child { border-right: 0; }
+  .seg button:hover { color: var(--fg); }
+  .seg button[aria-pressed="true"] { color: var(--accent); background: var(--surface-2); font-weight: 600; }
+  select, input {
+    background: var(--surface); color: var(--fg); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 6px 9px; font: inherit; font-size: 12.5px;
+  }
+  .btn {
+    appearance: none; background: var(--accent); color: #06231f; border: 1px solid transparent; border-radius: var(--radius);
+    padding: 6px 12px; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+  .btn-ghost {
+    appearance: none; background: var(--surface); color: var(--fg); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 6px 12px; font: inherit; font-size: 12.5px; cursor: pointer;
+  }
+  .btn-ghost:hover { background: var(--surface-2); }
+  .btn-sm { padding: 3px 8px; font-size: 12px; }
+  .more { position: relative; }
+  .more > summary {
+    list-style: none; cursor: pointer; user-select: none; background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 6px 11px; font-size: 12.5px; color: var(--muted);
+  }
+  .more > summary::-webkit-details-marker { display: none; }
+  .more[open] > summary { color: var(--fg); background: var(--surface-2); }
+  .more-body {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 20;
+    display: flex; flex-direction: column; gap: 10px;
+    width: min(360px, calc(100vw - 48px)); padding: 12px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 12px 28px rgba(0,0,0,.55);
+  }
+  .more-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 12px; color: var(--muted); }
+  .more-row > span { min-width: 68px; }
+  .time-note { font-size: 12px; color: var(--warn); }
+  .search { width: 220px; }
+  .alert-item button { flex-shrink: 0; }
+  .sm { display: none; }
 
-    /* Viewport-Aware Hover (Laptop) & Tap (Mobile) Info Tooltip */
-    .info-tip {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 16px;
-      height: 16px;
-      border-radius: 50%;
-      background: rgba(148, 163, 184, 0.22);
-      color: var(--text);
-      font-size: 0.68rem;
-      font-weight: 700;
-      margin-left: 5px;
-      cursor: pointer;
-      position: relative;
-      vertical-align: middle;
-      user-select: none;
-      --tip-shift-x: -50%;
-    }
-    .info-tip::after {
-      content: attr(data-tip);
-      position: absolute;
-      bottom: 140%;
-      left: 50%;
-      transform: translateX(var(--tip-shift-x, -50%));
-      width: min(280px, 86vw);
-      background: #0f172a;
-      color: var(--text);
-      border: 1px solid var(--accent);
-      border-radius: 8px;
-      padding: 9px 11px;
-      font-size: 0.74rem;
-      font-weight: 400;
-      text-transform: none;
-      letter-spacing: normal;
-      line-height: 1.4;
-      text-align: left;
-      box-shadow: 0 10px 25px rgba(0,0,0,0.8);
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 0.15s ease;
-      z-index: 999;
-      white-space: normal;
-    }
-    /* Header / Top-of-page tooltips open downward and left-aligned so they never clip */
-    .info-tip.tip-down::after {
-      bottom: auto;
-      top: 140%;
-      left: 0;
-      transform: translateX(var(--tip-shift-x, 0));
-    }
-    .info-tip:hover::after, .info-tip:focus::after, .info-tip:active::after { opacity: 1; }
+  /* ---------- Tooltips ---------- */
+  .info-tip {
+    display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px;
+    border: 1px solid var(--line); border-radius: 50%; color: var(--muted); font-size: 10px; font-weight: 600; line-height: 1;
+    margin-left: 4px; cursor: pointer; position: relative; vertical-align: middle; user-select: none; --tip-shift-x: -50%;
+  }
+  /* The bubble is display:none until hover/focus, so it never adds to the page's
+     scrollable width while idle (a 280px box would push phones sideways). */
+  .info-tip::after {
+    content: attr(data-tip); display: none; position: absolute; bottom: 150%; left: 50%; transform: translateX(var(--tip-shift-x, -50%));
+    width: min(280px, 84vw); background: #0b0b0c; color: var(--fg); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 8px 10px; font-size: 12px; font-weight: 400; text-transform: none; letter-spacing: normal; line-height: 1.45;
+    text-align: left; box-shadow: 0 10px 24px rgba(0,0,0,.6); z-index: 40; white-space: normal;
+  }
+  .info-tip.tip-down::after { bottom: auto; top: 150%; left: 0; transform: translateX(var(--tip-shift-x, 0)); }
+  .info-tip:hover::after, .info-tip:focus::after, .info-tip:active::after { display: block; }
 
-    /* Top 2 Rolling Limit Bars + Value/Break-Even Tracker */
-    .window-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 12px; margin-bottom: 14px; }
-    .roi-card {
-      background: linear-gradient(135deg, rgba(21,28,40,0.95), rgba(30,41,59,0.9));
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 15px 16px;
-      margin-bottom: 16px;
-    }
-    .roi-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-    .roi-track { height: 13px; background: rgba(255,255,255,0.07); border-radius: 999px; overflow: hidden; margin: 8px 0; }
-    .roi-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--green)); border-radius: 999px; transition: width 0.3s; }
+  /* ---------- Alerts ---------- */
+  .alerts {
+    margin-bottom: 16px; padding: 10px 12px; font-size: 12.5px;
+    border: 1px solid rgba(242,85,90,.45); background: rgba(242,85,90,.07); border-radius: var(--radius);
+  }
+  .alerts-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 6px; font-weight: 600; color: #f7b4b6; }
+  .alert-item { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 7px 0; border-top: 1px solid rgba(242,85,90,.22); }
+  .alert-item strong { color: #f7b4b6; }
 
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
-    .card-label { font-size: 0.76rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; display: flex; align-items: center; justify-content: space-between; }
-    .card-val { font-size: 1.45rem; font-weight: 700; margin: 6px 0 4px; }
-    .card-sub { font-size: 0.8rem; color: var(--muted); }
-    .prog-track { height: 12px; background: rgba(255,255,255,0.07); border-radius: 999px; overflow: hidden; margin: 8px 0; }
-    .prog-fill { height: 100%; border-radius: 999px; transition: width 0.3s; }
+  /* ---------- Content blocks ---------- */
+  /* 1px gaps over a line-coloured backing draw the dividers, so the split stays
+     correct however many columns auto-fit produces. */
+  .strip {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 1px;
+    background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+  }
+  .stat { min-width: 0; padding: 12px 14px; background: var(--surface); }
+  .stat-label { display: block; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  .stat-val { display: block; margin-top: 3px; font-size: 21px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+  .stat-sub { display: block; margin-top: 2px; font-size: 12px; font-style: normal; color: var(--muted); }
 
-    /* Smart GOAT Plan Advisor & Next-Action Strategy Box */
-    .advisor-box {
-      background: linear-gradient(180deg, rgba(16,24,39,0.95), rgba(13,19,31,0.95));
-      border: 1px solid #1e3a5f;
-      border-radius: 14px;
-      padding: 16px;
-      margin-bottom: 22px;
-    }
-    .advisor-strip {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 12px;
-      padding-bottom: 14px;
-      margin-bottom: 14px;
-      border-bottom: 1px solid var(--border);
-      font-size: 0.84rem;
-      color: var(--muted);
-    }
-    .advisor-picks-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 12px;
-      margin-bottom: 16px;
-    }
-    .pick-card {
-      background: rgba(21, 28, 40, 0.9);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 13px 15px;
-    }
-    .pick-tag { font-size: 0.72rem; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px; }
-    .pick-title { font-size: 1.15rem; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
-    .pick-desc { font-size: 0.8rem; color: var(--muted); line-height: 1.4; }
+  .be { margin-top: 12px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .be-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px 12px; }
+  .be-title { font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  .be-val { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .be-val b { color: var(--fg); font-weight: 600; }
+  .be-bar { height: 6px; margin: 9px 0 8px; background: var(--track); border-radius: 3px; overflow: hidden; }
+  .be-bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+  .be-foot { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: var(--muted); }
+  .be-foot b { color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums; }
 
-    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 18px; }
-    .time-filter { display: inline-flex; align-items: center; gap: 4px; }
-    .time-note { font-size: 0.74rem; color: var(--amber); }
-    .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; background: rgba(21,28,40,0.5); padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); }
-    input, select { background: var(--card); color: var(--text); border: 1px solid var(--border); padding: 7px 10px; border-radius: 8px; font-size: 0.84rem; }
-    .section-title { font-size: 1.02rem; font-weight: 600; margin: 18px 0 10px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-    .table-wrap { overflow-x: auto; background: var(--card); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 20px; max-height: 560px; overflow-y: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; min-width: 860px; }
-    th, td { padding: 9px 11px; text-align: right; border-bottom: 1px solid var(--border); }
-    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
-    th { color: var(--muted); font-weight: 600; font-size: 0.72rem; text-transform: uppercase; background: #111722; position: sticky; top: 0; z-index: 5; cursor: pointer; user-select: none; }
-    tr:last-child td { border-bottom: none; }
+  .panel { margin-top: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .panel-title { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .panel-meta { font-size: 12px; color: var(--faint); }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    padding: 8px 14px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
+    color: var(--muted); text-align: right; white-space: nowrap; background: var(--surface); border-bottom: 1px solid var(--line);
+  }
+  td { padding: 8px 14px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; border-bottom: 1px solid var(--line-soft); }
+  th:first-child, td:first-child { text-align: left; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover td { background: var(--surface-2); }
+  td.strong { font-weight: 600; }
+  td.empty { padding: 18px 14px; text-align: left; color: var(--muted); white-space: normal; }
+  th.sortable { cursor: pointer; user-select: none; }
+  th.sortable:hover { color: var(--fg); }
+  tr.top td { background: rgba(45,212,191,.06); }
+  .chip { display: inline-block; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .chip.pos { color: var(--accent); border-color: rgba(45,212,191,.35); }
+  .chip.warn { color: var(--warn); border-color: rgba(245,165,36,.35); }
 
-    .bar-wrap { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 0.8rem; }
-    .bar-date { width: 88px; color: var(--muted); flex-shrink: 0; }
-    .bar-track { flex: 1; height: 15px; background: rgba(255,255,255,0.05); border-radius: 4px; overflow: hidden; }
-    .bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--purple)); border-radius: 4px; }
-    .bar-amt { width: 78px; text-align: right; font-weight: 600; flex-shrink: 0; }
+  .bars { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; }
+  .bar-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) 84px; align-items: center; gap: 12px; font-size: 12.5px; }
+  .bar-date { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .bar-track { height: 8px; background: var(--track); border-radius: 2px; overflow: hidden; }
+  .bar-fill { height: 100%; background: var(--accent); }
+  .bar-amt { text-align: right; font-variant-numeric: tabular-nums; }
 
-    .modal-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); align-items: center; justify-content: center; padding: 16px; z-index: 50; }
-    .modal { background: var(--card); border: 1px solid var(--border); border-radius: 12px; max-width: 460px; width: 100%; padding: 20px; }
-    .form-row { margin-bottom: 11px; }
-    .form-row label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 4px; }
-    .form-row input[type="text"], .form-row input[type="password"] { width: 100%; }
-    .checkbox-row { display: flex; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--text); margin-bottom: 9px; cursor: pointer; }
+  .kv-row { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 3px 16px; padding: 10px 14px; font-size: 12.5px; border-bottom: 1px solid var(--line-soft); }
+  .kv-row:last-child { border-bottom: 0; }
+  .kv-label { color: var(--muted); }
+  .kv-val { font-weight: 600; }
+  .kv-sub { grid-column: 2; color: var(--muted); }
 
-    @media (max-width: 640px) {
-      body { padding: 10px; }
-      .title-group h1 { font-size: 1.15rem; }
-      .card-val { font-size: 1.25rem; }
+  /* ---------- Refresh dialog ---------- */
+  .modal-backdrop { display: none; position: fixed; inset: 0; z-index: 50; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.7); }
+  .modal { width: 100%; max-width: 440px; padding: 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+  .modal h2 { margin: 0 0 14px; font-size: 15px; font-weight: 600; }
+  .form-row { margin-bottom: 11px; }
+  .form-row label { display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted); }
+  .form-row input { width: 100%; }
+  .check-row { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 10px; font-size: 12.5px; cursor: pointer; }
+  .modal-msg { min-height: 18px; margin: 10px 0; font-size: 12.5px; color: var(--warn); }
+  .modal-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+
+  /* ---------- Phones and small tablets ---------- */
+  /* The rail collapses into a sticky bar: nav + refresh on one row, the three
+     limits underneath, so the quota stays visible while the page scrolls. */
+  @media (max-width: 900px) {
+    .app { grid-template-columns: minmax(0, 1fr); background: var(--bg); }
+    .rail {
+      position: sticky; top: 0; z-index: 30;
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px;
+      min-height: 0; padding: 8px 14px 10px;
+      background: var(--rail); border-bottom: 1px solid var(--line);
     }
-  </style>
+    .brand, .rail-spacer { display: none; }
+    .nav { grid-column: 1; grid-row: 1; flex-direction: row; gap: 2px; min-width: 0; }
+    .nav-btn { min-height: 40px; padding: 8px 7px; font-size: 12px; white-space: nowrap; }
+    .nav-btn .lg, .rail-btn .lg, .more > summary .lg { display: none; }
+    .nav-btn .sm, .rail-btn .sm, .more > summary .sm { display: inline; }
+    .rail-btn { grid-column: 2; grid-row: 1; width: auto; min-height: 40px; padding: 8px 10px; font-size: 12px; white-space: nowrap; }
+    .quota { grid-column: 1 / -1; grid-row: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding-top: 8px; }
+    .q-head { flex-direction: column; align-items: flex-start; gap: 0; }
+    .q-label { font-size: 11px; }
+    .q-val { font-size: 13px; }
+    .q-bar { margin: 4px 0; }
+    .q-foot { font-size: 10.5px; }
+    .info-tip { width: 20px; height: 20px; font-size: 11px; }
+    .main { padding: 14px 14px 28px; }
+    .toolbar { width: 100%; }
+    .seg { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; }
+    .seg button { min-height: 40px; padding: 10px 4px; }
+    .toolbar select, .more { flex: 1 0 100%; width: 100%; }
+    .more > summary { padding: 10px 11px; }
+    .more-body { position: static; width: auto; margin-top: 8px; box-shadow: none; }
+    /* 16px keeps iOS Safari from zooming the page when a control takes focus. */
+    select, input { font-size: 16px; min-height: 40px; }
+    .btn, .btn-ghost { min-height: 40px; }
+    .search { width: 100%; }
+    .stat { padding: 10px 12px; }
+    th, td { padding: 8px 10px; }
+    .kv-row { grid-template-columns: 1fr; }
+    .kv-sub { grid-column: 1; }
+    .modal { padding: 14px; }
+    /* Keep the identifying column on screen while the rest scrolls sideways. */
+    .freeze th:first-child, .freeze td:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); box-shadow: 1px 0 0 var(--line); }
+    .freeze tbody tr:hover td:first-child { background: var(--surface-2); }
+    .freeze td:first-child { max-width: 44vw; overflow: hidden; text-overflow: ellipsis; }
+  }
+  @media (max-height: 620px) {
+    .rail { position: static; min-height: 0; }
+    .rail-spacer { display: none; }
+  }
+</style>
 </head>
 <body>
-  <header>
-    <div class="title-group">
-      <h1>Command Code Usage Tracker <span id="planBadge" class="badge badge-purple" style="vertical-align:middle;">-</span></h1>
-      <div class="sync-meta">
-        <span id="syncStatusBadge" class="badge badge-ok">Synced</span>
-        <span class="info-tip tip-down" tabindex="0" data-tip="Green = last cron sync reached Command Code and D1. Red = the session cookie was rejected (HTTP 401/403) or the network failed. Bookmarklet pushes are shown separately.">i</span>
-        <span id="lastSyncText">Loading...</span>
-      </div>
+<div class="app">
+  <aside class="rail">
+    <div class="brand">
+      <div class="brand-name">Command Code</div>
+      <div class="brand-sub"><span class="dot" id="syncDot"></span><span id="brandPlan">-</span> · <span id="syncText">-</span></div>
     </div>
-    <div class="nav-bar">
-      <button class="tab-btn active" id="tabBtnDash" onclick="switchTab('dash')">Dashboard</button>
-      <button class="tab-btn" id="tabBtnTrends" onclick="switchTab('trends')">Date-Wise &amp; Trends</button>
-      <button class="tab-btn" id="tabBtnAdvisor" onclick="switchTab('advisor')">Plan Advisor</button>
-      <button class="tab-btn" id="tabBtnInfo" onclick="switchTab('info')">System Info</button>
-      <button onclick="openModal()">&#x21bb; Manual Refresh</button>
-    </div>
-  </header>
 
-  <!-- Dismissible 24-Hour Alert Banner on Main Page -->
-  <div id="errorBanner" class="error-banner">
-    <div class="error-header">
-      <strong style="color:var(--red)">&#x26A0; Active Fetch / Catalog Alerts (Dismissal snoozes identical alert for 24h)</strong>
-      <button class="secondary sm" onclick="dismissAllAlerts()">Dismiss All (24h)</button>
-    </div>
-    <div id="errorList"></div>
-  </div>
+    <nav class="nav" aria-label="Sections">
+      <button type="button" class="nav-btn" data-page="overview" aria-current="page">Overview</button>
+      <button type="button" class="nav-btn" data-page="trends">Trends</button>
+      <button type="button" class="nav-btn" data-page="advisor"><span class="lg">Plan advisor</span><span class="sm">Advisor</span></button>
+      <button type="button" class="nav-btn" data-page="system">System</button>
+    </nav>
 
-  <!-- ==================================================================== -->
-  <!-- TAB 1: CONCISE LANDING DASHBOARD (Default: Current Billing Cycle)    -->
-  <!-- ==================================================================== -->
-  <div id="tabDash" class="tab-pane active">
-    <div class="window-grid">
-      <div class="card">
-        <div class="card-label">
-          <span>5-Hour Rolling Limit (<span id="w5hCapLabel">-</span> Credit Cap) <span class="info-tip tip-down" tabindex="0" data-tip="Credits of usage-value, not API dollars. Each $1 of sticker usage costs (plan pool / model allowance) credits, so low-allowance models fill the window faster. Opens on your first request and resets 5 hours later. Green under 60%, amber 60-85%, red 85% and up.">i</span></span>
-          <span id="w5hReset" style="text-transform:none;">Resets: -</span>
+    <div class="rail-spacer"></div>
+
+    <div class="quota" aria-label="Credit limits">
+      <div id="q5Row">
+        <div class="q-head">
+          <span class="q-label">5-hour <span class="info-tip" tabindex="0" data-tip="Credits of usage-value, not API dollars. Each $1 of sticker usage costs (plan pool / model allowance) credits, so low-allowance models fill the window faster. Opens on your first request and resets 5 hours later. Teal under 60%, amber 60-85%, red 85% and up.">i</span></span>
+          <span class="q-val" id="q5Val">-</span>
         </div>
-        <div class="prog-track"><div class="prog-fill" id="w5hBar" style="width:0%"></div></div>
-        <div class="card-sub" id="w5hText">-</div>
+        <div class="q-bar"><i id="q5Bar"></i></div>
+        <div class="q-foot" id="q5Foot">-</div>
       </div>
-
-      <div class="card">
-        <div class="card-label">
-          <span>Weekly (7-Day) Rolling Limit (<span id="w7dCapLabel">-</span> Credit Cap) <span class="info-tip tip-down" tabindex="0" data-tip="Same credit math as the 5-hour window over 7 days. Used, cap and reset mirror Command Code's live window state; extra pay-as-you-go credits never count. A snapshot past its reset shows ledger usage since the reset until the next sync.">i</span></span>
-          <span id="w7dReset" style="text-transform:none;">Resets: -</span>
+      <div id="q7Row">
+        <div class="q-head">
+          <span class="q-label">Weekly <span class="info-tip" tabindex="0" data-tip="Same credit math as the 5-hour window over 7 days. Used, cap and reset mirror Command Code's live window state; extra pay-as-you-go credits never count. A snapshot past its reset shows ledger usage since the reset until the next sync.">i</span></span>
+          <span class="q-val" id="q7Val">-</span>
         </div>
-        <div class="prog-track"><div class="prog-fill" id="w7dBar" style="width:0%"></div></div>
-        <div class="card-sub" id="w7dText">-</div>
-        <div class="card-sub" id="w7dAnchor" style="opacity:0.75"></div>
-        <div class="card-sub" id="w7dTop" style="opacity:0.85"></div>
+        <div class="q-bar"><i id="q7Bar"></i></div>
+        <div class="q-foot" id="q7Foot">-</div>
       </div>
-    </div>
-
-    <!-- Window Coverage & Diagnostics (which models burned the credits, sync span) -->
-    <div class="card" style="margin-bottom:14px;">
-        <div class="card-label"><span>Window Diagnostics <span class="info-tip" tabindex="0" data-tip="Bars come from Command Code's own limits endpoint. The request feed only exposes the last 100 requests of the last 24h, so the local ledger is a fallback estimate.">i</span></span></div>
-      <div class="card-sub" id="windowDiagText">Loading...</div>
-    </div>
-
-    <!-- Plan Value & Break-Even Tracker -->
-    <div class="roi-card">
-      <div class="roi-header">
-        <div>
-          <strong><span class="plan-name">-</span> Plan Value &amp; Break-Even Tracker (<span class="plan-paid">-</span> Paid)</strong>
-          <span class="info-tip" tabindex="0" data-tip="Market-billed API value of this billing cycle's requests against what you paid for the plan (cache savings excluded). The bar fills toward break-even. Green badge = net savings of $0 or more, amber = below break-even.">i</span>
+      <div id="qMRow">
+        <div class="q-head">
+          <span class="q-label">Monthly left <span class="info-tip" tabindex="0" data-tip="Credits left in this billing cycle's pool, from Command Code's own billing snapshot. Models with their own allowance draw from that allowance first; free models never touch the pool.">i</span></span>
+          <span class="q-val" id="qMVal">-</span>
         </div>
-        <div id="roiHeaderBadges"></div>
+        <div class="q-bar"><i id="qMBar"></i></div>
+        <div class="q-foot" id="qMFoot">-</div>
       </div>
-      <div class="roi-track"><div class="roi-fill" id="roiProgressBar" style="width:0%"></div></div>
-      <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:0.82rem;color:var(--muted);" id="roiSubText"></div>
     </div>
 
-    <!-- Dashboard Filter Strip (Default: Current Billing Cycle) -->
-    <div class="filters">
-      <span style="font-size:0.8rem;color:var(--muted);font-weight:600;">Period:</span>
-      <button class="secondary period-btn dash-period-btn active" data-period="cycle" onclick="setDashPeriod('cycle')">Billing Cycle</button>
-      <button class="secondary period-btn dash-period-btn" data-period="today" onclick="setDashPeriod('today')">Today (IST)</button>
-      <button class="secondary period-btn dash-period-btn" data-period="7d" onclick="setDashPeriod('7d')">7D</button>
-      <button class="secondary period-btn dash-period-btn" data-period="30d" onclick="setDashPeriod('30d')">30D</button>
-      <button class="secondary period-btn dash-period-btn" data-period="90d" onclick="setDashPeriod('90d')">90D (3M)</button>
-      <input type="date" id="dashDateFrom" onchange="setDashPeriod('custom')" />
-      <span style="color:var(--muted)">to</span>
-      <input type="date" id="dashDateTo" onchange="setDashPeriod('custom')" />
-      <span class="time-filter" title="Time of day (IST), applied to every day in the period. From later than To wraps past midnight (22:00 to 02:00).">
-        <span style="font-size:0.8rem;color:var(--muted);font-weight:600;">Time (IST):</span>
-        <select id="dashHourFrom" onchange="onTimeWindowChange()" aria-label="From time (IST)">${HOUR_FROM_OPTS}</select>
-        <span style="color:var(--muted)">-</span>
-        <select id="dashHourTo" onchange="onTimeWindowChange()" aria-label="To time (IST)">${HOUR_TO_OPTS}</select>
+    <button type="button" class="rail-btn" id="openRefresh"><span class="lg">Manual refresh</span><span class="sm">Refresh</span></button>
+  </aside>
+
+  <main class="main">
+    <div class="alerts" id="alerts" hidden>
+      <div class="alerts-head">
+        <span>Active fetch / catalog alerts · dismissal snoozes an identical alert for 24h</span>
+        <button type="button" class="btn-ghost btn-sm" onclick="dismissAllAlerts()">Dismiss all</button>
+      </div>
+      <div id="alertList"></div>
+    </div>
+
+    <header class="head">
+      <div>
+        <h1 class="page-title" id="pageTitle">Overview</h1>
+        <p class="page-sub" id="pageSub">-</p>
+      </div>
+      <div class="toolbar" id="toolbar">
+        <div class="seg" role="group" aria-label="Period">
+          <button type="button" data-period="cycle" aria-pressed="true">Cycle</button>
+          <button type="button" data-period="today" aria-pressed="false">Today</button>
+          <button type="button" data-period="7d" aria-pressed="false">7D</button>
+          <button type="button" data-period="30d" aria-pressed="false">30D</button>
+          <button type="button" data-period="90d" aria-pressed="false">90D</button>
+        </div>
+        <select id="modelFilter" aria-label="Model filter"><option value="all">All used models</option></select>
+        <details class="more">
+          <summary><span class="lg">Custom range &amp; time of day</span><span class="sm">More filters</span></summary>
+          <div class="more-body">
+            <div class="more-row"><span>Dates (IST)</span><input type="date" id="dateFrom" aria-label="From date" /> <em>to</em> <input type="date" id="dateTo" aria-label="To date" /></div>
+            <div class="more-row"><span>Time (IST)</span><select id="hourFrom" aria-label="From time (IST)">${HOUR_FROM_OPTS}</select> <em>to</em> <select id="hourTo" aria-label="To time (IST)">${HOUR_TO_OPTS}</select></div>
+            <div class="more-row"><span></span>Time of day applies to every day in the period. From later than to wraps past midnight (22:00 to 02:00).</div>
+          </div>
+        </details>
+        <span class="time-note" id="timeNote" hidden></span>
+      </div>
+    </header>
+
+    <!-- OVERVIEW -->
+    <section class="page" data-page="overview">
+      <div class="strip">
+        <div class="stat">
+          <span class="stat-label">API value <span class="info-tip" tabindex="0" data-tip="Market-billed dollar value of the requests in the selected period, including peak/off-peak pricing.">i</span></span>
+          <b class="stat-val" id="kpiApiValue">$0.00</b>
+          <em class="stat-sub" id="kpiApiSub">-</em>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Net plan savings <span class="info-tip" tabindex="0" data-tip="API value minus the share of your plan payment those requests used up. Unmapped models count as 0. Teal = positive, amber = negative.">i</span></span>
+          <b class="stat-val" id="kpiNetSavings">$0.00</b>
+          <em class="stat-sub" id="kpiNetSub">-</em>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Cache hit rate <span class="info-tip" tabindex="0" data-tip="Share of input tokens served from cache. Diagnostic only; never counted as savings.">i</span></span>
+          <b class="stat-val" id="kpiCacheHit">0%</b>
+          <em class="stat-sub">of input tokens served from cache</em>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Total tokens <span class="info-tip" tabindex="0" data-tip="All tokens processed (input, cached and output combined) and the count of failed or zero-output turns.">i</span></span>
+          <b class="stat-val" id="kpiTokens">0</b>
+          <em class="stat-sub" id="kpiTokensSub">-</em>
+        </div>
+      </div>
+
+      <div class="be">
+        <div class="be-head">
+          <span class="be-title">Cycle break-even <span class="info-tip" tabindex="0" data-tip="Market-billed API value of this billing cycle's requests against what you paid for the plan (cache savings excluded). The bar fills toward break-even.">i</span></span>
+          <span class="be-val" id="beVal">-</span>
+        </div>
+        <div class="be-bar"><i id="beBar"></i></div>
+        <div class="be-foot" id="beFoot"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">Models <span class="info-tip" tabindex="0" data-tip="Allowance = the model's monthly cap in dollars on your plan. Credits used is what Command Code paces the 5h, weekly and monthly limits against: each $1 of sticker usage costs (plan pool / allowance) credits.">i</span></h2>
+          <span class="panel-meta" id="modelMeta"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="freeze">
+            <thead><tr><th>Model</th><th>Requests</th><th>API value</th><th>Allowance</th><th>Credits used</th><th>Real cost</th><th>Net savings</th></tr></thead>
+            <tbody id="modelTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TRENDS -->
+    <section class="page" data-page="trends" hidden>
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">Daily API value <span class="info-tip" tabindex="0" data-tip="Market-billed API value per day for the selected range, scaled to the highest day.">i</span></h2>
+          <span class="panel-meta">IST</span>
+        </div>
+        <div class="bars" id="dailyChart"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">Date-wise breakdown</h2>
+          <span class="panel-meta">90-day rolling window · rows older than 90 days are purged</span>
+        </div>
+        <div class="table-wrap">
+          <table class="freeze">
+            <thead><tr><th>Date (IST)</th><th class="txt">Model</th><th>Reqs</th><th>Wasted</th><th>Tokens</th><th>Cache hit</th><th>API value</th><th>Credits used</th><th>Real cost</th></tr></thead>
+            <tbody id="dateTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- PLAN ADVISOR -->
+    <section class="page" data-page="advisor" hidden>
+      <div class="strip">
+        <div class="stat"><span class="stat-label">Cycle remaining</span><b class="stat-val" id="advDays">-</b><em class="stat-sub">until the pool resets</em></div>
+        <div class="stat"><span class="stat-label">Pool remaining</span><b class="stat-val" id="advPool">-</b><em class="stat-sub" id="advPoolSub">-</em></div>
+        <div class="stat"><span class="stat-label">Safe daily budget</span><b class="stat-val" id="advBudget">-</b><em class="stat-sub">of the pool per day</em></div>
+        <div class="stat"><span class="stat-label">Your avg turn</span><b class="stat-val" id="advTurn">-</b><em class="stat-sub" id="advTurnSub">-</em></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">Plan models <span class="info-tip" tabindex="0" data-tip="Scraped daily (10 AM IST) from your plan's docs page. * = intelligence inherited from the base model. Est. cost per turn uses your own average turn and the current peak/off-peak rate. Leverage = allowance / amount paid; credit burn = pool / allowance. The highlighted row is the top Smart Score.">i</span></h2>
+          <input type="text" class="search" id="catalogSearch" placeholder="Search models or roles" oninput="renderCatalogTable()" />
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th class="sortable txt" tabindex="0" data-sort="name" data-label="Model"></th>
+              <th class="sortable txt" tabindex="0" data-sort="role" data-label="Role"></th>
+              <th class="sortable" tabindex="0" data-sort="intelligence" data-label="Intelligence"></th>
+              <th class="sortable" tabindex="0" data-sort="monthlyCapUsd" data-label="Allowance"></th>
+              <th class="sortable" tabindex="0" data-sort="creditBurnPerUsd" data-label="Credit burn"></th>
+              <th class="sortable" tabindex="0" data-sort="estTurnCost" data-label="Est. cost / turn (live UTC)"></th>
+              <th class="sortable" tabindex="0" data-sort="poolDrainPer10TurnsPct" data-label="Pool drain / 10 turns"></th>
+              <th class="sortable" tabindex="0" data-sort="safeTurnsPerDay" data-label="Safe turns / day"></th>
+              <th class="sortable" tabindex="0" data-sort="smartScore" data-label="Smart score"></th>
+            </tr></thead>
+            <tbody id="catalogTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SYSTEM -->
+    <section class="page" data-page="system" hidden>
+      <div class="panel">
+        <div class="panel-head"><h2 class="panel-title">Quota windows</h2><span class="panel-meta">what the rail bars are built from</span></div>
+        <div id="winDiag"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2 class="panel-title">Sync, storage &amp; latency</h2><span class="panel-meta">Cloudflare D1 and endpoint diagnostics</span></div>
+        <div id="sysInfo"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Manual refresh -->
+<div class="modal-backdrop" id="refreshModal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="refreshTitle">
+    <h2 id="refreshTitle">Manual sync &amp; dynamic cache controls</h2>
+    <div class="form-row"><label for="authUser">Username</label><input type="text" id="authUser" placeholder="Enter username" /></div>
+    <div class="form-row"><label for="authPass">Password</label><input type="password" id="authPass" placeholder="Enter password" /></div>
+    <div class="form-row"><label for="authCookie">Optional: new session cookie (if expired)</label><input type="text" id="authCookie" placeholder="Paste __Secure-commandcode_prod_.session_token" /></div>
+    <label class="check-row"><input type="checkbox" id="forceCatalogCheck" /> <span>Force re-detect plan and fetch its model list, caps, roles &amp; intelligence</span></label>
+    <div class="modal-msg" id="modalMsg"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-ghost" onclick="copyBookmarklet()">Copy mobile bookmarklet</button>
+      <span>
+        <button type="button" class="btn-ghost" onclick="closeModal()">Cancel</button>
+        <button type="button" class="btn" onclick="submitRefresh()">Sync now</button>
       </span>
-      <select id="dashModelFilter" onchange="renderDashboardTab()"><option value="all">All Used Models</option></select>
-      <span id="dashTimeNote" class="time-note" hidden></span>
-      <span id="dashCycleMeta" class="badge badge-purple" style="margin-left:auto;">Cycle: -</span>
-    </div>
-
-    <div class="kpi-grid">
-      <div class="card">
-        <div class="card-label"><span>API Value Extracted <span class="info-tip" tabindex="0" data-tip="Market-billed dollar value of the requests in the selected period, including peak/off-peak pricing.">i</span></span></div>
-        <div class="card-val" id="kpiPlanCost">$0.00</div>
-        <div class="card-sub" id="kpiRealPocket">Real Pocket Cost: $0.00</div>
-      </div>
-      <div class="card">
-        <div class="card-label"><span>Net Plan Savings <span class="info-tip" tabindex="0" data-tip="API value minus the share of your plan payment those requests used up. Unmapped models count as 0. Green = positive, amber = negative.">i</span></span></div>
-        <div class="card-val" id="kpiNetSavings">$0.00</div>
-        <div class="card-sub" id="kpiPoolShare">Pool Drained in Period: 0.0%</div>
-      </div>
-      <div class="card">
-        <div class="card-label"><span>Cache Hit Rate <span class="info-tip" tabindex="0" data-tip="Share of input tokens served from cache. Diagnostic only; never counted as savings.">i</span></span></div>
-        <div class="card-val" id="kpiCacheHit">0.0%</div>
-        <div class="card-sub">of input tokens served from cache</div>
-      </div>
-      <div class="card">
-        <div class="card-label"><span>Total Tokens <span class="info-tip" tabindex="0" data-tip="All tokens processed (input, cached and output combined) and the count of failed or zero-output turns.">i</span></span></div>
-        <div class="card-val" id="kpiTotalTokens">0</div>
-        <div class="card-sub" id="kpiTokenSplit">Wasted turns: 0</div>
-      </div>
-    </div>
-
-    <div class="section-title">
-      <span>Per-Model Usage &amp; Plan Leverage <span class="info-tip" tabindex="0" data-tip="Cap = the model's monthly allowance on your plan; leverage = cap / amount paid. Credit burn = pool credits per $1 of sticker usage (pool / cap). Credits used is what Command Code paces the 5h, weekly and monthly limits against.">i</span></span>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Model</th>
-            <th>Role / Tier</th>
-            <th>Reqs (Wasted)</th>
-            <th>Total Tokens</th>
-            <th>Cache Hit %</th>
-            <th>API Value ($)</th>
-            <th>Plan Cap (Leverage)</th>
-            <th>Credit Burn ($1 = ? cr)</th>
-            <th>Credits Used</th>
-            <th>Real Cost</th>
-            <th>Net Plan Savings</th>
-          </tr>
-        </thead>
-        <tbody id="modelTableBody"></tbody>
-      </table>
     </div>
   </div>
+</div>
 
-  <!-- ==================================================================== -->
-  <!-- TAB 2: DATE-WISE USAGE & DAILY SPEND TRENDS (Default: Billing Cycle) -->
-  <!-- ==================================================================== -->
-  <div id="tabTrends" class="tab-pane">
-    <div class="filters">
-      <span style="font-size:0.8rem;color:var(--muted);font-weight:600;">Date Range Selector:</span>
-      <button class="secondary period-btn trend-period-btn active" data-period="cycle" onclick="setTrendPeriod('cycle')">Billing Cycle</button>
-      <button class="secondary period-btn trend-period-btn" data-period="today" onclick="setTrendPeriod('today')">Today (IST)</button>
-      <button class="secondary period-btn trend-period-btn" data-period="7d" onclick="setTrendPeriod('7d')">7 Days</button>
-      <button class="secondary period-btn trend-period-btn" data-period="30d" onclick="setTrendPeriod('30d')">30 Days</button>
-      <button class="secondary period-btn trend-period-btn" data-period="90d" onclick="setTrendPeriod('90d')">90 Days (3M)</button>
-      <input type="date" id="trendDateFrom" onchange="setTrendPeriod('custom')" />
-      <span style="color:var(--muted)">to</span>
-      <input type="date" id="trendDateTo" onchange="setTrendPeriod('custom')" />
-      <span class="time-filter" title="Time of day (IST), applied to every day in the period. From later than To wraps past midnight (22:00 to 02:00).">
-        <span style="font-size:0.8rem;color:var(--muted);font-weight:600;">Time (IST):</span>
-        <select id="trendHourFrom" onchange="onTimeWindowChange()" aria-label="From time (IST)">${HOUR_FROM_OPTS}</select>
-        <span style="color:var(--muted)">-</span>
-        <select id="trendHourTo" onchange="onTimeWindowChange()" aria-label="To time (IST)">${HOUR_TO_OPTS}</select>
-      </span>
-      <select id="trendModelFilter" onchange="renderTrendsTab()"><option value="all">All Used Models</option></select>
-      <span id="trendTimeNote" class="time-note" hidden></span>
-      <span id="trendCycleMeta" class="badge badge-purple" style="margin-left:auto;">Cycle: -</span>
-    </div>
+<script>
+  let rawData = ${safeJson};
+  let period = 'cycle';
+  let catalogSortKey = 'smartScore';
+  let catalogSortAsc = false;
+  let activePage = 'overview';
+  let adminCreds = null;
+  // Last time this page pulled /api/data. Polling is capped at one fetch per
+  // 15 minutes, so a dead cookie (lastSyncTs stuck in the past) can't make the
+  // page hit the Worker every minute forever.
+  let lastDataFetchTs = Date.now();
+  const DATA_REFRESH_MS = 15 * 60 * 1000;
 
-    <div class="section-title">
-      <span>Daily Spend Trend (IST) <span class="info-tip" tabindex="0" data-tip="Market-billed API value per day for the selected range, scaled to the highest day.">i</span></span>
-    </div>
-    <div class="card" id="dailyChart" style="margin-bottom:20px;"></div>
+  function fmtUsd(n) { return '$' + Number(n || 0).toFixed(4); }
+  function fmtNum(n) {
+    n = Number(n || 0);
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+    return String(n);
+  }
+  function pctOf(part, whole) { return whole > 0 ? ((part / whole) * 100).toFixed(1) + '%' : '0%'; }
+  // XSS guard: model slugs/names, roles, peak notes and alert messages all
+  // originate from scraped docs or API text and are injected via innerHTML.
+  function escHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function escAttr(s) { return escHtml(s).replace(/\x60/g, '&#96;'); }
+  function planSummary() { return rawData.planSummary || {}; }
+  function paidUsd() { return Number(planSummary().paidUsd || 0); }
+  // Weekly reset as "Xd Yh" (matches the CC page's "3d 21h" style), not raw total hours.
+  function fmtResetDuration(ms) {
+    const totalH = Math.max(0, Math.ceil((Number(ms) || 0) / 3600000));
+    const d = Math.floor(totalH / 24);
+    const h = totalH % 24;
+    return d > 0 ? d + 'd ' + h + 'h' : h + 'h';
+  }
+  // One-line summary of the last sync's auth snapshot (never includes the token).
+  function authProbeText(p) {
+    if (!p) return '';
+    const c = p.cookie || {};
+    return 'usage=' + (p.usageStatus ?? '-') + ' | window=' + (p.windowStatus ?? '-') + '(' + (p.windowSource || 'n/a') + ')' +
+      ' | cookie ' + (c.length ?? 0) + ' chars, pair=' + (c.hasSessionPair ? 'yes' : 'no') + ', token ends ' + (c.tokenEnd || '-') +
+      ' | rotated: ' + (p.rotated ? 'yes' : 'no');
+  }
+  function barColor(pct) {
+    if (pct >= 85) return 'var(--over)';
+    if (pct >= 60) return 'var(--warn)';
+    return 'var(--accent)';
+  }
+  // Allowance chip relative to the plan's pool (Go's $6-$10 and GOAT's $10-$100
+  // allowances both read correctly): full/boosted = teal, half+ = neutral.
+  function chipClass(cap, isFree) {
+    const pool = Number(planSummary().monthlyPoolUsd || 70);
+    if (isFree || cap >= pool * 0.57) return 'chip pos';
+    if (cap >= pool * 0.28) return 'chip';
+    return 'chip warn';
+  }
+  function fmtClock(ms) { return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+  function periodLabel() {
+    const map = { cycle: 'Billing cycle', today: 'Today (IST)', '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days', custom: 'Custom range' };
+    return map[period] || period;
+  }
 
-    <div class="section-title">
-      <span>Date-Wise Usage Breakdown (90-Day Rolling Window) <span class="info-tip" tabindex="0" data-tip="Day-by-day model rollup for the selected range. Rows older than 90 days are purged.">i</span></span>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Date (IST)</th>
-            <th>Model</th>
-            <th>Reqs</th>
-            <th>Wasted</th>
-            <th>Total Tokens</th>
-            <th>Cache Hit %</th>
-            <th>API Value ($)</th>
-            <th>Credit Burn</th>
-            <th>Credits Used</th>
-            <th>Real Cost</th>
-          </tr>
-        </thead>
-        <tbody id="dateTableBody"></tbody>
-      </table>
-    </div>
-  </div>
-
-  <!-- ==================================================================== -->
-  <!-- TAB 3: PLAN ADVISOR & NEXT-ACTION STRATEGY                            -->
-  <!-- ==================================================================== -->
-  <div id="tabAdvisor" class="tab-pane">
-    <div class="section-title">
-      <span><span class="plan-name">-</span> Plan Advisor <span class="info-tip" tabindex="0" data-tip="Scraped daily (10 AM IST) from your plan's docs page. * = intelligence inherited from the base model. Est. cost per turn uses your own average turn and the current peak/off-peak rate. Leverage = cap / amount paid; credit burn = pool / cap.">i</span></span>
-      <input type="text" id="catalogSearch" placeholder="Search plan models or roles..." oninput="renderCatalogTable()" style="width:270px;" />
-    </div>
-    <div class="advisor-box">
-      <div class="advisor-strip" id="advisorStrip"></div>
-      <div class="advisor-picks-grid" id="advisorPicksGrid"></div>
-      <div class="table-wrap" style="margin-bottom:0;">
-        <table>
-          <thead>
-            <tr>
-              <th onclick="sortCatalog('name')">Model</th>
-              <th onclick="sortCatalog('role')">Role / Tier</th>
-              <th onclick="sortCatalog('intelligence')">Intelligence</th>
-              <th onclick="sortCatalog('monthlyCapUsd')">Plan Cap (Leverage)</th>
-              <th onclick="sortCatalog('creditBurnPerUsd')">Credit Burn</th>
-              <th onclick="sortCatalog('estTurnCost')">Est. Cost / Turn (Live UTC)</th>
-              <th onclick="sortCatalog('poolDrainPer10TurnsPct')">Pool Drain / 10 Turns</th>
-              <th onclick="sortCatalog('safeTurnsPerDay')" id="thSafeTurns">Safe Turns / Day</th>
-              <th onclick="sortCatalog('smartScore')">Smart Score &#x25BC;</th>
-            </tr>
-          </thead>
-          <tbody id="catalogTableBody"></tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-
-  <!-- ==================================================================== -->
-  <!-- TAB 4: SYSTEM INFO & DIAGNOSTICS                                     -->
-  <!-- ==================================================================== -->
-  <div id="tabInfo" class="tab-pane">
-    <div class="section-title"><span>Cloudflare D1 Database &amp; Endpoint Diagnostics</span></div>
-    <div class="kpi-grid" id="sysInfoGrid"></div>
-  </div>
-
-  <!-- Manual Refresh Modal -->
-  <div class="modal-backdrop" id="refreshModal">
-    <div class="modal">
-      <h3 style="margin-bottom:12px;">Manual Sync &amp; Dynamic Cache Controls</h3>
-      <div class="form-row">
-        <label>Username</label>
-        <input type="text" id="authUser" placeholder="Enter username" />
-      </div>
-      <div class="form-row">
-        <label>Password</label>
-        <input type="password" id="authPass" placeholder="Enter password" />
-      </div>
-      <div class="form-row">
-        <label>Optional: New Session Cookie (if expired)</label>
-        <input type="text" id="authCookie" placeholder="Paste __Secure-commandcode_prod_.session_token" />
-      </div>
-      <label class="checkbox-row">
-        <input type="checkbox" id="forceCatalogCheck" />
-        <span>Force re-detect plan and fetch its model list, caps, roles &amp; intelligence</span>
-      </label>
-      <div id="modalMsg" style="font-size:0.82rem;margin:10px 0;color:var(--amber);"></div>
-      <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;">
-        <button class="secondary" onclick="copyBookmarklet()">Copy Mobile Bookmarklet</button>
-        <div style="display:flex;gap:8px;">
-          <button class="secondary" onclick="closeModal()">Cancel</button>
-          <button onclick="submitRefresh()">Sync Now</button>
-        </div>
-      </div>
-    </div>
-  </div>
-  <script>
-    let rawData = ${safeJson};
-    // Default period is "cycle" (Current Billing Cycle) everywhere per requirement
-    let dashPeriod = 'cycle';
-    let trendPeriod = 'cycle';
-    let catalogSortKey = 'smartScore';
-    let catalogSortAsc = false;
-    let activeTab = 'dash';
-    let adminCreds = null;
-    // Last time this page pulled /api/data. Polling is capped at one fetch per
-    // 15 minutes, so a dead cookie (lastSyncTs stuck in the past) can't make the
-    // page hit the Worker every minute forever.
-    let lastDataFetchTs = Date.now();
-    const DATA_REFRESH_MS = 15 * 60 * 1000;
-
-    function fmtUsd(n) { return '$' + Number(n || 0).toFixed(4); }
-    function fmtNum(n) {
-      n = Number(n || 0);
-      if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
-      if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
-      if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
-      return String(n);
-    }
-    function pctOf(part, whole) { return whole > 0 ? ((part / whole) * 100).toFixed(1) + '%' : '0%'; }
-    // XSS guard: model slugs/names, roles, peak notes and alert messages all
-    // originate from scraped docs or API text and are injected via innerHTML.
-    function escHtml(s) {
-      return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    }
-    function escAttr(s) { return escHtml(s).replace(/\x60/g, '&#96;'); }
-    function planSummary() { return rawData.planSummary || {}; }
-    function paidUsd() { return Number(planSummary().paidUsd || 0); }
-    // Weekly reset as "Xd Yh" (matches the CC page's "3d 21h" style), not raw total hours.
-    function fmtResetDuration(ms) {
-      const totalH = Math.max(0, Math.ceil((Number(ms) || 0) / 3600000));
-      const d = Math.floor(totalH / 24);
-      const h = totalH % 24;
-      return d > 0 ? d + 'd ' + h + 'h' : h + 'h';
-    }
-    // One-line summary of the last sync's auth snapshot (never includes the token).
-    function authProbeText(p) {
-      if (!p) return '';
-      const c = p.cookie || {};
-      return 'usage=' + (p.usageStatus ?? '-') + ' | window=' + (p.windowStatus ?? '-') + '(' + (p.windowSource || 'n/a') + ')' +
-        ' | cookie ' + (c.length ?? 0) + ' chars, pair=' + (c.hasSessionPair ? 'yes' : 'no') + ', token ends ' + (c.tokenEnd || '-') +
-        ' | rotated: ' + (p.rotated ? 'yes' : 'no');
-    }
-    function barColor(pct) {
-      if (pct >= 85) return 'var(--red)';
-      if (pct >= 60) return 'var(--amber)';
-      return 'var(--green)';
-    }
-    // Cap badge relative to the plan's pool (Go's $6-$10 and GOAT's $10-$100
-    // allowances both read correctly): full/boosted = green, half+ = purple.
-    function capBadgeClass(cap, isFree) {
-      const pool = Number(planSummary().monthlyPoolUsd || 70);
-      if (isFree || cap >= pool * 0.57) return 'badge-ok';
-      if (cap >= pool * 0.28) return 'badge-purple';
-      return 'badge-amber';
-    }
-
-    // Prevents any tooltip from truncating off the top, left, or right screen edges on Laptop & Mobile
-    function initSmartTooltips() {
-      document.querySelectorAll('.info-tip').forEach(tip => {
-        if (tip.dataset.tipBound === '1') return;
-        tip.dataset.tipBound = '1';
-        const adjust = () => {
-          const rect = tip.getBoundingClientRect();
-          if (rect.top < 140) tip.classList.add('tip-down');
-          else tip.classList.remove('tip-down');
-
-          const vw = window.innerWidth || 360;
-          if (rect.left < 150) {
-            tip.style.setProperty('--tip-shift-x', '-10%');
-          } else if (vw - rect.right < 150) {
-            tip.style.setProperty('--tip-shift-x', '-90%');
-          } else {
-            tip.style.setProperty('--tip-shift-x', tip.classList.contains('tip-down') ? '0%' : '-50%');
-          }
-        };
-        tip.addEventListener('mouseenter', adjust);
-        tip.addEventListener('focus', adjust);
-        tip.addEventListener('touchstart', adjust, { passive: true });
-      });
-    }
-
-    function switchTab(tab) {
-      activeTab = tab;
-      const map = {
-        dash: ['tabDash', 'tabBtnDash'],
-        trends: ['tabTrends', 'tabBtnTrends'],
-        advisor: ['tabAdvisor', 'tabBtnAdvisor'],
-        info: ['tabInfo', 'tabBtnInfo']
+  // Keeps every tooltip inside the viewport: opens downward near the top of the
+  // page and shifts left/right when the bubble would cross a screen edge.
+  function initSmartTooltips() {
+    document.querySelectorAll('.info-tip').forEach(tip => {
+      if (tip.dataset.tipBound === '1') return;
+      tip.dataset.tipBound = '1';
+      const adjust = () => {
+        const rect = tip.getBoundingClientRect();
+        // clientWidth, not innerWidth: the scrollbar is not usable width, and a
+        // bubble that overhangs it makes the whole page scroll sideways.
+        const vw = document.documentElement.clientWidth || window.innerWidth || 360;
+        const tipW = Math.min(280, vw * 0.84);
+        if (rect.top < 140) tip.classList.add('tip-down');
+        else tip.classList.remove('tip-down');
+        let shift;
+        if (tip.classList.contains('tip-down')) {
+          // left:0 baseline, so only a right-edge overflow needs pulling back.
+          const overflow = rect.left + tipW - (vw - 8);
+          shift = overflow > 0 ? (-overflow) + 'px' : '0%';
+        } else {
+          const centre = rect.left + rect.width / 2;
+          if (centre - tipW / 2 < 8) shift = '-10%';
+          else if (centre + tipW / 2 > vw - 8) shift = '-90%';
+          else shift = '-50%';
+        }
+        tip.style.setProperty('--tip-shift-x', shift);
       };
-      for (const [k, [paneId, btnId]] of Object.entries(map)) {
-        document.getElementById(paneId).classList.toggle('active', k === tab);
-        document.getElementById(btnId).classList.toggle('active', k === tab);
+      tip.addEventListener('mouseenter', adjust);
+      tip.addEventListener('focus', adjust);
+      tip.addEventListener('touchstart', adjust, { passive: true });
+    });
+  }
+
+  function switchPage(page) {
+    activePage = page;
+    document.querySelectorAll('.nav-btn').forEach(b => {
+      if (b.dataset.page === page) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+    document.querySelectorAll('.page').forEach(p => { p.hidden = p.dataset.page !== page; });
+    document.getElementById('toolbar').hidden = !(page === 'overview' || page === 'trends');
+    renderPageHeader();
+    renderActivePage();
+    initSmartTooltips();
+  }
+
+  function renderActivePage() {
+    if (activePage === 'trends') renderTrends();
+    else if (activePage === 'advisor') renderAdvisor();
+    else if (activePage === 'system') renderSystem();
+    else renderOverview();
+  }
+
+  // Dismisses the given alert keys for 24h. Dismiss All sends every key the
+  // banner shows, derived alerts included, so none of them reappear on reload.
+  async function dismissAlerts(alertKeys) {
+    if (!alertKeys.length) return;
+    try {
+      let creds = adminCreds;
+      if (!creds) {
+        const username = prompt('Admin username:');
+        if (!username) return;
+        const password = prompt('Admin password:');
+        if (!password) return;
+        creds = { username, password };
       }
-      // Lazy-render: only build the visible tab. Initial load renders dashboard only.
-      renderActiveTab();
-      initSmartTooltips();
-    }
-
-    function renderActiveTab() {
-      if (activeTab === 'trends') renderTrendsTab();
-      else if (activeTab === 'advisor') renderAdvisorTab();
-      else if (activeTab === 'info') renderSysInfo();
-      else renderDashboardTab();
-    }
-
-    // Dismisses the given alert keys for 24h. Dismiss All sends every key the
-    // banner shows, derived alerts included, so none of them reappear on reload.
-    async function dismissAlerts(alertKeys) {
-      if (!alertKeys.length) return;
-      try {
-        let creds = adminCreds;
-        if (!creds) {
-          const username = prompt('Admin username:');
-          if (!username) return;
-          const password = prompt('Admin password:');
-          if (!password) return;
-          creds = { username, password };
-        }
-        const res = await fetch('/api/dismiss-alert', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ alertKeys, username: creds.username, password: creds.password })
-        });
-        if (!res.ok) {
-          adminCreds = null;
-          alert('Dismiss failed: invalid admin credentials.');
-          return;
-        }
-        adminCreds = creds;
-        rawData.alerts = (rawData.alerts || []).filter(a => !alertKeys.includes(a.alertKey));
-        if (rawData.unmappedAlertKey && alertKeys.includes(rawData.unmappedAlertKey)) rawData.unmappedAlertDismissed = true;
-        renderHeaderAndAlerts();
-      } catch (_) {}
-    }
-    function dismissAlert(alertKey) { return dismissAlerts([alertKey]); }
-    function dismissAllAlerts() {
-      const keys = (rawData.alerts || []).map(a => a.alertKey);
-      if (rawData.unmappedAlertKey && !rawData.unmappedAlertDismissed) keys.push(rawData.unmappedAlertKey);
-      return dismissAlerts(keys.filter(Boolean));
-    }
-
-    function sortCatalog(key) {
-      if (catalogSortKey === key) catalogSortAsc = !catalogSortAsc;
-      else { catalogSortKey = key; catalogSortAsc = false; }
-      renderCatalogTable();
-    }
-
-    function initModelDropdowns() {
-      const models = [...new Set((rawData.dailyModelRows || []).map(r => r.model))];
-      // Escape display text; values are matched by strict equality in the filter.
-      const opts = '<option value="all">All Used Models</option>' +
-        models.map(m => '<option value="' + escAttr(m) + '">' + escHtml(m) + '</option>').join('');
-      for (const id of ['dashModelFilter', 'trendModelFilter']) {
-        const sel = document.getElementById(id);
-        const cur = sel.value;
-        sel.innerHTML = opts;
-        if (models.includes(cur)) sel.value = cur;
+      const res = await fetch('/api/dismiss-alert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ alertKeys, username: creds.username, password: creds.password })
+      });
+      if (!res.ok) {
+        adminCreds = null;
+        alert('Dismiss failed: invalid admin credentials.');
+        return;
       }
-    }
+      adminCreds = creds;
+      rawData.alerts = (rawData.alerts || []).filter(a => !alertKeys.includes(a.alertKey));
+      if (rawData.unmappedAlertKey && alertKeys.includes(rawData.unmappedAlertKey)) rawData.unmappedAlertDismissed = true;
+      renderAlerts();
+    } catch (_) {}
+  }
+  function dismissAlert(alertKey) { return dismissAlerts([alertKey]); }
+  function dismissAllAlerts() {
+    const keys = (rawData.alerts || []).map(a => a.alertKey);
+    if (rawData.unmappedAlertKey && !rawData.unmappedAlertDismissed) keys.push(rawData.unmappedAlertKey);
+    return dismissAlerts(keys.filter(Boolean));
+  }
 
-    async function fetchData() {
-      lastDataFetchTs = Date.now();
-      const res = await fetch('/api/data');
-      const out = await res.json();
-      return (out && out.ok && out.data) ? out.data : null;
-    }
+  function sortCatalog(key) {
+    if (catalogSortKey === key) catalogSortAsc = !catalogSortAsc;
+    else { catalogSortKey = key; catalogSortAsc = false; }
+    renderCatalogTable();
+  }
 
-    // The HTML only embeds billing-cycle rows; pull the full 90-day history on demand.
-    async function ensureFullRows() {
-      if (!rawData.rowsPartial) return true;
+  function initModelDropdowns() {
+    const models = [...new Set((rawData.dailyModelRows || []).map(r => r.model))];
+    const sel = document.getElementById('modelFilter');
+    const cur = sel.value;
+    // Escape display text; values are matched by strict equality in the filter.
+    sel.innerHTML = '<option value="all">All used models</option>' +
+      models.map(m => '<option value="' + escAttr(m) + '">' + escHtml(m) + '</option>').join('');
+    if (models.includes(cur)) sel.value = cur;
+  }
+
+  async function fetchData() {
+    lastDataFetchTs = Date.now();
+    const res = await fetch('/api/data');
+    const out = await res.json();
+    return (out && out.ok && out.data) ? out.data : null;
+  }
+
+  // The HTML only embeds billing-cycle rows; pull the full 90-day history on demand.
+  async function ensureFullRows() {
+    if (!rawData.rowsPartial) return true;
+    try {
+      const data = await fetchData();
+      if (data) {
+        rawData = data;
+        initModelDropdowns();
+        return true;
+      }
+    } catch (_) {}
+    alert('Could not load the full history. Showing the current billing cycle only.');
+    return false;
+  }
+
+  async function setPeriod(p) {
+    period = p;
+    document.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.period === p ? 'true' : 'false'));
+    if (p !== 'cycle' && p !== 'today') await ensureFullRows();
+    renderPageHeader();
+    renderActivePage();
+    initSmartTooltips();
+  }
+
+  function istDateStr(ms) {
+    return new Date(ms + 5.5 * 3600000).toISOString().slice(0, 10);
+  }
+
+  // ---- Time-of-day filter (IST hours) ------------------------------------
+  // Hourly rows are fetched on demand (/api/data?hourly=1). Dates from
+  // rawData.hourlyExactFrom on have real hour buckets; older dates only have a
+  // daily total, so their share of the window is estimated from the user's own
+  // hour-of-day profile (per model when it has enough history, else overall).
+  let hourlyData = null;
+  let hourlyDataSyncTs = -1;
+  let hourlyLoading = null;
+  const HOURLY_PROFILE_MIN_REQS = 30;
+
+  function timeWindow() {
+    const from = Number(document.getElementById('hourFrom').value);
+    const to = Number(document.getElementById('hourTo').value);
+    if (from === 0 && to === 24) return null;
+    if (from === to) return { from, to, hours: new Set() };
+    const hours = new Set();
+    for (let h = 0; h < 24; h++) {
+      if (from < to ? (h >= from && h < to) : (h >= from || h < to)) hours.add(h);
+    }
+    return { from, to, hours };
+  }
+
+  async function ensureHourlyRows() {
+    if (hourlyData && hourlyDataSyncTs === rawData.lastSyncTs) return true;
+    if (hourlyLoading) return hourlyLoading;
+    hourlyLoading = (async () => {
       try {
-        const data = await fetchData();
-        if (data) {
-          rawData = data;
+        const res = await fetch('/api/data?hourly=1');
+        const out = await res.json();
+        if (out && out.ok && out.data) {
+          rawData = out.data;
+          hourlyData = out.data.hourlyModelRows || [];
+          hourlyDataSyncTs = out.data.lastSyncTs;
           initModelDropdowns();
           return true;
         }
       } catch (_) {}
-      alert('Could not load the full history. Showing the current billing cycle only.');
       return false;
+    })();
+    try { return await hourlyLoading; } finally { hourlyLoading = null; }
+  }
+
+  async function onTimeWindowChange() {
+    if (timeWindow()) {
+      const ok = await ensureHourlyRows();
+      if (!ok) alert('Could not load hourly data. Showing whole days.');
     }
+    renderActivePage();
+  }
 
-    async function setDashPeriod(p) {
-      dashPeriod = p;
-      document.querySelectorAll('.dash-period-btn').forEach(b => b.classList.toggle('active', b.dataset.period === p));
-      if (p !== 'cycle' && p !== 'today') await ensureFullRows();
-      renderDashboardTab();
-    }
-
-    async function setTrendPeriod(p) {
-      trendPeriod = p;
-      document.querySelectorAll('.trend-period-btn').forEach(b => b.classList.toggle('active', b.dataset.period === p));
-      if (p !== 'cycle' && p !== 'today') await ensureFullRows();
-      renderTrendsTab();
-    }
-
-    function istDateStr(ms) {
-      return new Date(ms + 5.5 * 3600000).toISOString().slice(0, 10);
-    }
-
-    // ---- Time-of-day filter (IST hours) ------------------------------------
-    // Hourly rows are fetched on demand (/api/data?hourly=1). Dates from
-    // rawData.hourlyExactFrom on have real hour buckets; older dates only have a
-    // daily total, so their share of the window is estimated from the user's own
-    // hour-of-day profile (per model when it has enough history, else overall).
-    let hourlyData = null;
-    let hourlyDataSyncTs = -1;
-    let hourlyLoading = null;
-    const HOURLY_PROFILE_MIN_REQS = 30;
-
-    function timeWindowFor(prefix) {
-      const fromEl = document.getElementById(prefix + 'HourFrom');
-      const toEl = document.getElementById(prefix + 'HourTo');
-      if (!fromEl || !toEl) return null;
-      const from = Number(fromEl.value), to = Number(toEl.value);
-      if (from === 0 && to === 24) return null;
-      if (from === to) return { from, to, hours: new Set() };
-      const hours = new Set();
-      for (let h = 0; h < 24; h++) {
-        if (from < to ? (h >= from && h < to) : (h >= from || h < to)) hours.add(h);
+  // Returns daily-shaped rows restricted to the time window, plus how many
+  // dates had to be estimated.
+  function applyTimeWindow(rows, tw) {
+    if (!tw) return { rows, estimatedDates: [] };
+    const exactFrom = rawData.hourlyExactFrom || '9999-99-99';
+    const H = hourlyData || [];
+    const bDate = planSummary().cycleStartDateIst || null;
+    const bHour = Number(planSummary().cycleBoundaryHourIst || 0);
+    const byKey = new Map();
+    const profAll = new Array(24).fill(0);
+    const profModel = {};
+    for (const h of H) {
+      const d = h[0], hr = h[1], m = h[2], req = h[3];
+      if (d < exactFrom) continue;
+      profAll[hr] += req;
+      (profModel[m] || (profModel[m] = new Array(24).fill(0)))[hr] += req;
+      if (!tw.hours.has(hr)) continue;
+      // The cycle boundary day is split into this cycle's hours and the previous
+      // cycle's, so a split row must aggregate only its own side of the hour.
+      const parts = (d === bDate && bHour > 0) ? ['all', hr >= bHour ? 'in' : 'pre'] : ['all'];
+      for (const part of parts) {
+        const k = d + '|' + m + '|' + part;
+        const a = byKey.get(k) || { req: 0, failed: 0, tt: 0, tin: 0, tc: 0, plan: 0, cr: 0, real: 0, net: 0, pool: 0, rec: 0 };
+        a.req += req; a.failed += h[4]; a.tt += h[5]; a.tin += h[6]; a.tc += h[7];
+        a.plan += h[8]; a.cr += h[9]; a.real += h[10]; a.net += h[11]; a.pool += h[12]; a.rec += h[13];
+        byKey.set(k, a);
       }
-      return { from, to, hours };
     }
-
-    function anyTimeWindowActive() {
-      return Boolean(timeWindowFor('dash') || timeWindowFor('trend'));
-    }
-
-    async function ensureHourlyRows() {
-      if (hourlyData && hourlyDataSyncTs === rawData.lastSyncTs) return true;
-      if (hourlyLoading) return hourlyLoading;
-      hourlyLoading = (async () => {
-        try {
-          const res = await fetch('/api/data?hourly=1');
-          const out = await res.json();
-          if (out && out.ok && out.data) {
-            rawData = out.data;
-            hourlyData = out.data.hourlyModelRows || [];
-            hourlyDataSyncTs = out.data.lastSyncTs;
-            initModelDropdowns();
-            return true;
-          }
-        } catch (_) {}
-        return false;
-      })();
-      try { return await hourlyLoading; } finally { hourlyLoading = null; }
-    }
-
-    async function onTimeWindowChange() {
-      if (anyTimeWindowActive()) {
-        const ok = await ensureHourlyRows();
-        if (!ok) alert('Could not load hourly data. Showing whole days.');
-      }
-      renderDashboardTab();
-      renderTrendsTab();
-    }
-
-    // Returns daily-shaped rows restricted to the time window, plus how many
-    // dates had to be estimated.
-    function applyTimeWindow(rows, tw) {
-      if (!tw) return { rows, estimatedDates: [] };
-      const exactFrom = rawData.hourlyExactFrom || '9999-99-99';
-      const H = hourlyData || [];
-      const bDate = planSummary().cycleStartDateIst || null;
-      const bHour = Number(planSummary().cycleBoundaryHourIst || 0);
-      const byKey = new Map();
-      const profAll = new Array(24).fill(0);
-      const profModel = {};
-      for (const h of H) {
-        const d = h[0], hr = h[1], m = h[2], req = h[3];
-        if (d < exactFrom) continue;
-        profAll[hr] += req;
-        (profModel[m] || (profModel[m] = new Array(24).fill(0)))[hr] += req;
-        if (!tw.hours.has(hr)) continue;
-        // The cycle boundary day is split into this cycle's hours and the previous
-        // cycle's, so a split row must aggregate only its own side of the hour.
-        const parts = (d === bDate && bHour > 0) ? ['all', hr >= bHour ? 'in' : 'pre'] : ['all'];
-        for (const part of parts) {
-          const k = d + '|' + m + '|' + part;
-          const a = byKey.get(k) || { req: 0, failed: 0, tt: 0, tin: 0, tc: 0, plan: 0, cr: 0, real: 0, net: 0, pool: 0, rec: 0 };
-          a.req += req; a.failed += h[4]; a.tt += h[5]; a.tin += h[6]; a.tc += h[7];
-          a.plan += h[8]; a.cr += h[9]; a.real += h[10]; a.net += h[11]; a.pool += h[12]; a.rec += h[13];
-          byKey.set(k, a);
-        }
-      }
-      const share = (prof) => {
-        const total = prof.reduce((x, y) => x + y, 0);
-        if (!(total > 0)) return null;
-        let inWin = 0;
-        for (const hr of tw.hours) inWin += prof[hr];
-        return inWin / total;
-      };
-      const allShare = share(profAll);
-      const uniformShare = tw.hours.size / 24;
-      const shareCache = {};
-      const modelShare = (m) => {
-        if (m in shareCache) return shareCache[m];
-        const p = profModel[m];
-        const n = p ? p.reduce((x, y) => x + y, 0) : 0;
-        return (shareCache[m] = n >= HOURLY_PROFILE_MIN_REQS ? share(p) : (allShare ?? uniformShare));
-      };
-      const est = new Set();
-      const out = [];
-      for (const r of rows) {
-        if (r.usage_date >= exactFrom) {
-          const a = byKey.get(r.usage_date + '|' + r.model + '|' + (r.cycle_part || 'all'));
-          if (!a || a.req <= 0) continue;
-          out.push({ ...r, requests_count: a.req, failed_wasted_count: a.failed, tokens_total: a.tt,
-            tokens_in_total: a.tin, tokens_cached: a.tc, plan_cost: a.plan, credits_consumed: a.cr,
-            effective_real_usd: a.real, net_plan_savings_usd: a.net, pool_drain_pct: a.pool,
-            reconciled_requests: a.rec });
-        } else {
-          const f = modelShare(r.model);
-          if (!(f > 0)) continue;
-          est.add(r.usage_date);
-          out.push({ ...r, estimated: true,
-            requests_count: Math.round(r.requests_count * f), failed_wasted_count: Math.round(r.failed_wasted_count * f),
-            tokens_total: Math.round(r.tokens_total * f), tokens_in_total: Math.round(r.tokens_in_total * f),
-            tokens_cached: Math.round(r.tokens_cached * f), plan_cost: r.plan_cost * f,
-            credits_consumed: r.credits_consumed * f, effective_real_usd: r.effective_real_usd * f,
-            net_plan_savings_usd: r.net_plan_savings_usd * f, pool_drain_pct: r.pool_drain_pct * f,
-            reconciled_requests: Math.round((r.reconciled_requests || 0) * f) });
-        }
-      }
-      return { rows: out, estimatedDates: [...est].sort() };
-    }
-
-    function filterRowsByPeriod(period, fromId, toId, modelSelectId) {
-      const prefix = fromId.replace('DateFrom', '');
-      const dated = filterRowsByDate(period, fromId, toId, modelSelectId);
-      const tw = timeWindowFor(prefix);
-      const note = document.getElementById(prefix + 'TimeNote');
-      if (tw && (!hourlyData || hourlyDataSyncTs !== rawData.lastSyncTs)) {
-        // Data was replaced (refresh / background poll): reload the hour buckets.
-        if (!hourlyLoading) ensureHourlyRows().then(ok => { if (ok) { renderDashboardTab(); renderTrendsTab(); } });
-      }
-      const res = applyTimeWindow(dated, tw);
-      if (note) {
-        if (tw && res.estimatedDates.length > 0) {
-          note.hidden = false;
-          note.textContent = '≈ ' + res.estimatedDates.length + ' day(s) before ' + (rawData.hourlyExactFrom || 'hourly tracking') + ' estimated from your hour-of-day pattern';
-        } else {
-          note.hidden = true;
-        }
-      }
-      return res.rows;
-    }
-
-    function filterRowsByDate(period, fromId, toId, modelSelectId) {
-      const rows = rawData.dailyModelRows || [];
-      const modelSel = document.getElementById(modelSelectId).value;
-      const nowMs = Date.now();
-      const todayStr = istDateStr(nowMs);
-      const cycleStartStr = planSummary().cycleStartDateIst || todayStr;
-
-      let minDate = '0000-00-00', maxDate = '9999-99-99';
-      if (period === 'cycle') minDate = cycleStartStr;
-      else if (period === 'today') { minDate = todayStr; maxDate = todayStr; }
-      // Inclusive N-day windows: 7d = today + previous 6 days (not 8 calendar dates).
-      else if (period === '7d') minDate = istDateStr(nowMs - 6 * 86400000);
-      else if (period === '30d') minDate = istDateStr(nowMs - 29 * 86400000);
-      else if (period === '90d') minDate = istDateStr(nowMs - 89 * 86400000);
-      else if (period === 'custom') {
-        minDate = document.getElementById(fromId).value || '0000-00-00';
-        maxDate = document.getElementById(toId).value || '9999-99-99';
-      }
-      return rows.filter(r => r.usage_date >= minDate && r.usage_date <= maxDate && (modelSel === 'all' || r.model === modelSel) && !(period === 'cycle' && r.cycle_part === 'pre'));
-    }
-
-    function renderHeaderAndAlerts() {
-      const g = planSummary();
-      document.getElementById('planBadge').textContent = (g.planName || '-') + ' plan';
-      document.getElementById('planBadge').title = 'Detected by: ' + (g.planDetectedBy || '-');
-      document.querySelectorAll('.plan-name').forEach(el => { el.textContent = g.planName || '-'; });
-      document.querySelectorAll('.plan-paid').forEach(el => { el.textContent = '$' + paidUsd().toFixed(2); });
-
-      const badge = document.getElementById('syncStatusBadge');
-      const statusStr = rawData.lastSyncStatus || 'Unknown';
-      const isErr = statusStr.includes('ERR') || statusStr.includes('401') || statusStr.includes('403');
-      badge.className = 'badge ' + (isErr ? 'badge-err' : 'badge-ok');
-      badge.textContent = isErr ? 'Cookie Expired / Auth Error' : statusStr;
-      document.getElementById('lastSyncText').textContent = 'Last Sync: ' + (rawData.lastSyncTs ? new Date(rawData.lastSyncTs).toLocaleString() : 'Never') + ' (Auto-sync: 15m)' +
-        (rawData.lastPushTs ? ' | Last push: ' + new Date(rawData.lastPushTs).toLocaleString() + ' ' + (rawData.lastPushStatus || '') : '');
-
-      const alerts = Array.isArray(rawData.alerts) ? rawData.alerts : [];
-      const errBanner = document.getElementById('errorBanner');
-      // Unmapped models burn at the 1x pool fallback, which UNDER-reads vs CC if
-      // their real cap is lower - surface as an informational (non-error) line.
-      const unmapped = Array.isArray(rawData.unmappedModels) ? rawData.unmappedModels : [];
-      const infoLines = (unmapped.length > 0 && !rawData.unmappedAlertDismissed)
-        ? [{ source: 'UNMAPPED', alertKey: rawData.unmappedAlertKey, message: 'Not in the plan model list, so credits use the 1.00x pool fallback: ' + unmapped.join(', ') + '. Force-fetch only helps if the docs list them; otherwise these are off-plan models.' }]
-        : [];
-      const allLines = alerts.concat(infoLines);
-      if (allLines.length > 0) {
-        errBanner.style.display = 'block';
-        document.getElementById('errorList').innerHTML = allLines.map(a =>
-          '<div class="alert-item">' +
-            '<span><strong>[' + escHtml(a.source) + ']</strong> ' + escHtml(a.message) + '</span>' +
-            (a.alertKey
-              ? '<button class="secondary sm alert-dismiss-btn" data-alert-key="' + escAttr(a.alertKey || '') + '">&#x2715; Dismiss 24h</button>'
-              : '') +
-          '</div>'
-        ).join('');
-        document.querySelectorAll('.alert-dismiss-btn').forEach(btn => {
-          btn.addEventListener('click', () => dismissAlert(btn.dataset.alertKey));
-        });
+    const share = (prof) => {
+      const total = prof.reduce((x, y) => x + y, 0);
+      if (!(total > 0)) return null;
+      let inWin = 0;
+      for (const hr of tw.hours) inWin += prof[hr];
+      return inWin / total;
+    };
+    const allShare = share(profAll);
+    const uniformShare = tw.hours.size / 24;
+    const shareCache = {};
+    const modelShare = (m) => {
+      if (m in shareCache) return shareCache[m];
+      const p = profModel[m];
+      const n = p ? p.reduce((x, y) => x + y, 0) : 0;
+      return (shareCache[m] = n >= HOURLY_PROFILE_MIN_REQS ? share(p) : (allShare ?? uniformShare));
+    };
+    const est = new Set();
+    const out = [];
+    for (const r of rows) {
+      if (r.usage_date >= exactFrom) {
+        const a = byKey.get(r.usage_date + '|' + r.model + '|' + (r.cycle_part || 'all'));
+        if (!a || a.req <= 0) continue;
+        out.push({ ...r, requests_count: a.req, failed_wasted_count: a.failed, tokens_total: a.tt,
+          tokens_in_total: a.tin, tokens_cached: a.tc, plan_cost: a.plan, credits_consumed: a.cr,
+          effective_real_usd: a.real, net_plan_savings_usd: a.net, pool_drain_pct: a.pool,
+          reconciled_requests: a.rec });
       } else {
-        errBanner.style.display = 'none';
+        const f = modelShare(r.model);
+        if (!(f > 0)) continue;
+        est.add(r.usage_date);
+        out.push({ ...r, estimated: true,
+          requests_count: Math.round(r.requests_count * f), failed_wasted_count: Math.round(r.failed_wasted_count * f),
+          tokens_total: Math.round(r.tokens_total * f), tokens_in_total: Math.round(r.tokens_in_total * f),
+          tokens_cached: Math.round(r.tokens_cached * f), plan_cost: r.plan_cost * f,
+          credits_consumed: r.credits_consumed * f, effective_real_usd: r.effective_real_usd * f,
+          net_plan_savings_usd: r.net_plan_savings_usd * f, pool_drain_pct: r.pool_drain_pct * f,
+          reconciled_requests: Math.round((r.reconciled_requests || 0) * f) });
       }
     }
+    return { rows: out, estimatedDates: [...est].sort() };
+  }
 
-    function renderDashboardTab() {
-      const g = planSummary();
-      // 1. Render 5-Hour & Weekly Rolling Bars
-      const rw = rawData.rollingWindows || { fiveHour: {}, weekly: {} };
-      const w5 = rw.fiveHour || {};
-      const w7 = rw.weekly || {};
-      const cap5 = w5.limitCredits ?? g.fiveHourCredits ?? '-';
-      const cap7 = w7.limitCredits ?? g.weeklyCredits ?? '-';
-      document.getElementById('w5hCapLabel').textContent = cap5;
-      document.getElementById('w7dCapLabel').textContent = cap7;
-
-      const b5 = document.getElementById('w5hBar');
-      b5.style.width = (w5.usedPct || 0) + '%';
-      b5.style.background = barColor(w5.usedPct || 0);
-      document.getElementById('w5hReset').textContent = w5.resetsInMinutes
-        ? ('Resets in ' + Math.floor(w5.resetsInMinutes/60) + 'h ' + (w5.resetsInMinutes%60) + 'm' + (w5.resetsAtIso ? ' - at ' + new Date(w5.resetsAtIso).toLocaleTimeString() : ''))
-        : 'Window idle (5h)';
-      const windowSourceSuffix = (w) => w.windowExpired
-        ? ' <span style="opacity:0.75">(snapshot expired - ledger usage since reset, awaiting sync)</span>'
-        : (w.windowSource === 'cc-billing-limits'
-            ? ' <span style="opacity:0.75">(live CC window state)</span>'
-            : ' <span style="opacity:0.75">(ledger estimate)</span>');
-      const leftTxt = (w) => (w.leftCredits !== null && w.leftCredits !== undefined ? w.leftCredits.toFixed(2) : '-');
-      document.getElementById('w5hText').innerHTML = 'Pool Used: <strong>' + (w5.usedCredits||0).toFixed(2) + ' credits</strong> (' + (w5.usedPct||0) + '%) | Left: <strong>' + leftTxt(w5) + '</strong> of ' + cap5 + ' credits' + windowSourceSuffix(w5);
-
-      const b7 = document.getElementById('w7dBar');
-      b7.style.width = (w7.usedPct || 0) + '%';
-      b7.style.background = barColor(w7.usedPct || 0);
-      document.getElementById('w7dReset').textContent = (w7.resetsInMs || w7.resetsInHours)
-        ? ('Resets in ' + fmtResetDuration(w7.resetsInMs ?? (w7.resetsInHours * 3600000)) + (w7.resetsAtIso ? ' - at ' + new Date(w7.resetsAtIso).toLocaleString() : ''))
-        : 'Window idle (7d)';
-      document.getElementById('w7dText').innerHTML = 'Pool Used: <strong>' + (w7.usedCredits||0).toFixed(2) + ' credits</strong> (' + (w7.usedPct||0) + '%) | Left: <strong>' + leftTxt(w7) + '</strong> of ' + cap7 + ' credits' + windowSourceSuffix(w7);
-      document.getElementById('w7dAnchor').textContent = w7.windowOpenedAt ? ('Window opened: ' + new Date(w7.windowOpenedAt).toLocaleString() + (w7.windowSource === 'cc-billing-limits' ? ' (CC window anchor)' : ' (first tracked request)')) : '';
-      document.getElementById('w7dTop').textContent = Array.isArray(w7.topModels) && w7.topModels.length
-        ? ('Top credit consumers (this billing period, per CC): ' + w7.topModels.slice(0, 5).map(t => t.slug + ' ' + Number(t.credits).toFixed(1) + 'cr').join(' | '))
-        : '';
-
-      // Window diagnostics: authoritative CC window state + usage-feed coverage.
-      const cov = rawData.lastSyncCoverage || null;
-      const monthlyPool = rw.monthlyPool || null;
-      const monthlyPoolTxt = (mp) => {
-        const left = (mp.remaining === null || mp.remaining === undefined) ? null : Number(mp.remaining).toFixed(2) + ' left';
-        const used = (mp.used === null || mp.used === undefined) ? null : Number(mp.used).toFixed(2) + ' used';
-        if (used && left) return used + ', ' + left + ' of ' + mp.granted;
-        return used || left || 'unavailable';
-      };
-      const diagEl = document.getElementById('windowDiagText');
-      if (diagEl) {
-        const live = w7.windowSource === 'cc-billing-limits';
-        const wlFetchedAt = Number(rw.windowLimitsFetchedAt) || 0;
-        const wlAgeTxt = wlFetchedAt ? (Math.max(0, Math.round((Date.now() - wlFetchedAt) / 60000)) + 'm ago') : '-';
-        const liveTxt = live
-          ? ('Command Code live window state - snapshot fetched ' + wlAgeTxt)
-          : (w7.windowExpired ? 'expired CC snapshot + ledger since reset (fetched ' + wlAgeTxt + ')' : 'local ledger estimate');
-        diagEl.innerHTML =
-          'Bar source: <strong>' + escHtml(liveTxt) + '</strong> | ' +
-          'Monthly pool: <strong>' + (monthlyPool ? monthlyPoolTxt(monthlyPool) + ' credits' : '-') + '</strong> | ' +
-          'Usage feed: last sync fetched <strong>' + (cov ? (cov.totalFetched ?? 0) : 0) + '</strong> requests' +
-          (cov && cov.gapSuspected ? ' | <strong style="color:var(--amber)">GAP: more than 100 requests since the previous sync' + (cov.reconciledRequests ? ' - ' + cov.reconciledRequests + ' reconciled from CC per-model totals (estimated tokens/cost).' : ' - reconciling once CC per-model totals are available.') + '</strong>' : '');
-      }
-
-      // 2. Render Plan Value & Break-Even Bar
-      const paid = paidUsd();
-      // ?? (not ||): a legitimate 0 daysLeft / 0 % must render, not fall back to 30/100.
-      const daysLeftTxt = (g.daysLeft ?? 30) + 'd left';
-      const cycleBadgeText = 'Cycle Start: ' + (g.cycleStartDateIst || '-') + ' IST (' + daysLeftTxt + ')' + (g.cycleFromSummary === false ? ' - est.' : '');
-      document.getElementById('dashCycleMeta').textContent = cycleBadgeText;
-      document.getElementById('trendCycleMeta').textContent = cycleBadgeText;
-
-      document.getElementById('roiProgressBar').style.width = Math.min(100, g.breakEvenPct || 0) + '%';
-      const netSavCycle = Number(g.trackedNetPlanSavings || 0);
-      document.getElementById('roiHeaderBadges').innerHTML =
-        '<span class="badge ' + (netSavCycle >= 0 ? 'badge-ok' : 'badge-amber') + '">' +
-        'Cycle ROI: ' + (g.roiMultiplier || 0) + 'x | Net Plan Savings: ' + (netSavCycle >= 0 ? '+' : '') + '$' + netSavCycle.toFixed(2) +
-        '</span>';
-      document.getElementById('roiSubText').innerHTML =
-        '<span>Paid (' + escHtml(g.planName || '-') + '): <strong>$' + paid.toFixed(2) + '</strong></span>' +
-        '<span>Cycle API Value Extracted: <strong>$' + Number(g.trackedApiValueExtracted || 0).toFixed(2) + '</strong></span>' +
-        '<span>Real Pocket Used: <strong>$' + Number(g.trackedRealPocketCost || 0).toFixed(2) + '</strong></span>' +
-        '<span>Break-Even Progress: <strong>' + (g.breakEvenPct || 0) + '%</strong></span>';
-
-      // 3. Dashboard Filtered KPIs & Per-Model Table
-      const filtered = filterRowsByPeriod(dashPeriod, 'dashDateFrom', 'dashDateTo', 'dashModelFilter');
-      let planCost = 0, realPocket = 0, netSav = 0, poolPct = 0, wasted = 0;
-      let tokensTotal = 0, inTotal = 0, cached = 0;
-      const byModel = {};
-
-      for (const r of filtered) {
-        planCost += Number(r.plan_cost || 0);
-        realPocket += Number(r.effective_real_usd || 0);
-        netSav += Number(r.net_plan_savings_usd || 0);
-        poolPct += Number(r.pool_drain_pct || 0);
-        wasted += Number(r.failed_wasted_count || 0);
-        tokensTotal += Number(r.tokens_total || 0);
-        inTotal += Number(r.tokens_in_total || 0);
-        cached += Number(r.tokens_cached || 0);
-
-        if (!byModel[r.model]) {
-          byModel[r.model] = {
-            model: r.model, role: r.role || '-', reqs: 0, wasted: 0,
-            tokensTotal: 0, inTotal: 0, cached: 0,
-            plan: 0, realPocket: 0, netSav: 0, creditsUsed: 0,
-            allowance: r.model_allowance_usd, leverage: r.leverage_multiplier,
-            burnPerUsd: r.credit_burn_per_usd,
-            free: Boolean(r.is_free_model),
-            unmapped: Boolean(r.unmapped_model_allowance),
-            reconciled: 0
-          };
-        }
-        const m = byModel[r.model];
-        m.reqs += Number(r.requests_count || 0);
-        m.wasted += Number(r.failed_wasted_count || 0);
-        m.tokensTotal += Number(r.tokens_total || 0);
-        m.inTotal += Number(r.tokens_in_total || 0);
-        m.cached += Number(r.tokens_cached || 0);
-        m.plan += Number(r.plan_cost || 0);
-        m.realPocket += Number(r.effective_real_usd || 0);
-        m.netSav += Number(r.net_plan_savings_usd || 0);
-        m.creditsUsed += Number(r.credits_consumed || 0);
-        m.reconciled += Number(r.reconciled_requests || 0);
-      }
-
-      document.getElementById('kpiPlanCost').textContent = fmtUsd(planCost);
-      document.getElementById('kpiRealPocket').textContent = 'Real Pocket Cost (of $' + paid.toFixed(2) + '): ' + fmtUsd(realPocket);
-      const savEl = document.getElementById('kpiNetSavings');
-      savEl.textContent = (netSav >= 0 ? '+' : '') + fmtUsd(netSav);
-      savEl.style.color = netSav >= 0 ? 'var(--green)' : 'var(--amber)';
-      document.getElementById('kpiPoolShare').textContent = 'Pool Drained in Period: ' + poolPct.toFixed(2) + '%';
-      document.getElementById('kpiCacheHit').textContent = pctOf(cached, inTotal);
-      document.getElementById('kpiTotalTokens').textContent = fmtNum(tokensTotal);
-      document.getElementById('kpiTokenSplit').textContent = 'Wasted turns: ' + wasted;
-
-      const modelArr = Object.values(byModel).sort((a,b) => b.plan - a.plan);
-      document.getElementById('modelTableBody').innerHTML = modelArr.length === 0
-        ? '<tr><td colspan="11" style="text-align:center;color:var(--muted);">No usage recorded for selected period (' + dashPeriod.toUpperCase() + ').</td></tr>'
-        : modelArr.map(m => {
-            const capTxt = m.free ? 'Free (0 cr)' : (m.unmapped ? 'Unmapped (pool $)' : (m.allowance ? ('$' + m.allowance + ' (' + m.leverage + 'x)') : 'Unmapped'));
-            const savTxt = (m.netSav >= 0 ? '+' : '') + fmtUsd(m.netSav);
-            const burnTxt = m.free ? 'Free' : ((m.burnPerUsd !== null && m.burnPerUsd !== undefined) ? (Number(m.burnPerUsd).toFixed(2) + 'x') : '-');
-            return '<tr>' +
-              '<td><strong>' + escHtml(m.model) + '</strong></td>' +
-              '<td style="color:var(--muted)">' + escHtml(m.role) + '</td>' +
-              '<td>' + m.reqs + ' (' + m.wasted + ')' + (m.reconciled > 0 ? ' <span class="badge badge-amber" title="' + m.reconciled + ' request(s) the usage feed never served, added from Command Code per-model totals with estimated tokens and cost.">+' + m.reconciled + ' rec.</span>' : '') + '</td>' +
-              '<td>' + fmtNum(m.tokensTotal) + '</td>' +
-              '<td>' + pctOf(m.cached, m.inTotal) + '</td>' +
-              '<td><strong>' + fmtUsd(m.plan) + '</strong></td>' +
-              '<td><span class="badge ' + capBadgeClass(m.allowance || 0, m.free) + '">' + capTxt + '</span></td>' +
-              '<td><strong>' + burnTxt + '</strong></td>' +
-              '<td><strong>' + Number(m.creditsUsed || 0).toFixed(2) + ' cr</strong></td>' +
-              '<td>' + fmtUsd(m.realPocket) + '</td>' +
-              '<td style="color:' + (m.netSav >= 0 ? 'var(--green)' : 'var(--amber)') + ';font-weight:600;">' + savTxt + '</td>' +
-            '</tr>';
-          }).join('');
+  // One toolbar drives both Overview and Trends: period + model + time window.
+  function filterRowsByPeriod() {
+    const tw = timeWindow();
+    const note = document.getElementById('timeNote');
+    if (tw && (!hourlyData || hourlyDataSyncTs !== rawData.lastSyncTs)) {
+      // Data was replaced (refresh / background poll): reload the hour buckets.
+      if (!hourlyLoading) ensureHourlyRows().then(ok => { if (ok) renderActivePage(); });
     }
-
-    // Shared Date Selector controls BOTH Daily Spend Trend (IST) and Date-Wise Breakdown
-    function renderTrendsTab() {
-      const filtered = filterRowsByPeriod(trendPeriod, 'trendDateFrom', 'trendDateTo', 'trendModelFilter');
-      const byDate = {};
-      for (const r of filtered) {
-        byDate[r.usage_date] = (byDate[r.usage_date] || 0) + Number(r.plan_cost || 0);
-      }
-
-      const dates = Object.keys(byDate).sort().reverse();
-      const maxSpend = Math.max(...Object.values(byDate), 0.0001);
-      document.getElementById('dailyChart').innerHTML = dates.length === 0
-        ? '<div style="color:var(--muted);font-size:0.84rem;">No usage recorded in selected date range (' + trendPeriod.toUpperCase() + ').</div>'
-        : dates.map(d => '<div class="bar-wrap"><div class="bar-date">' + d + '</div><div class="bar-track"><div class="bar-fill" style="width:' + Math.max(2, Math.round((byDate[d]/maxSpend)*100)) + '%"></div></div><div class="bar-amt">' + fmtUsd(byDate[d]) + '</div></div>').join('');
-
-      document.getElementById('dateTableBody').innerHTML = filtered.length === 0
-        ? '<tr><td colspan="10" style="text-align:center;color:var(--muted);">No date-wise rows for selected range (' + trendPeriod.toUpperCase() + ').</td></tr>'
-        : filtered.map(r => {
-            const burnTxt = r.is_free_model ? 'Free' : ((r.credit_burn_per_usd !== null && r.credit_burn_per_usd !== undefined) ? (Number(r.credit_burn_per_usd).toFixed(2) + 'x') : '-');
-            return '<tr><td>' + escHtml(r.usage_date) + (r.estimated ? ' <span title="No time of day stored for this date: share of the day estimated from your hour-of-day pattern." style="color:var(--amber)">≈</span>' : '') + (r.cycle_part === 'pre' ? ' <span title="Requests from before the current billing period started: this IST day spans two periods." style="color:var(--muted)">prev. cycle</span>' : '') + '</td><td>' + escHtml(r.model) + '</td><td>' + r.requests_count + '</td><td>' + r.failed_wasted_count + '</td><td>' + fmtNum(r.tokens_total) + '</td><td>' + pctOf(r.tokens_cached, r.tokens_in_total) + '</td><td><strong>' + fmtUsd(r.plan_cost) + '</strong></td><td><strong>' + burnTxt + '</strong></td><td><strong>' + Number(r.credits_consumed || 0).toFixed(2) + ' cr</strong></td><td>' + fmtUsd(r.effective_real_usd) + '</td></tr>';
-          }).join('');
-    }
-
-    function renderAdvisorTab() {
-      const g = planSummary();
-      const prof = g.avgTurnProfile || {};
-      document.getElementById('advisorStrip').innerHTML =
-        '<span>Cycle Remaining: <strong style="color:var(--text)">' + (g.daysLeft ?? 30) + ' days</strong></span>' +
-        '<span>Pool Remaining: <strong style="color:var(--green)">' + (g.cyclePoolRemainingPct ?? 100) + '% ($' + (g.poolRemainingRealUsd ?? paidUsd()) + ' of $' + paidUsd().toFixed(2) + ')</strong></span>' +
-        '<span>Safe Daily Pool Budget: <strong style="color:var(--accent)">' + (g.safeDailyPoolBudgetPct ?? 3.33) + '% / day</strong></span>' +
-        '<span>Your Avg Turn: <strong style="color:var(--text)">' + fmtNum(prof.avgTotalTokens || 0) + ' tokens (' + (prof.avgCacheHitPct ?? 0) + '% cached)</strong></span>';
-
-      document.getElementById('thSafeTurns').textContent = 'Safe Turns / Day (' + (g.daysLeft ?? 30) + 'D Left)';
-
-      const m = g.advisorPick;
-      let card;
-      if (!m) {
-        card = '<div class="pick-card"><div class="pick-tag">&#x1F3AF; Best Pick</div><div class="pick-desc">Run Manual Refresh with the model list checked.</div></div>';
+    const res = applyTimeWindow(filterRowsByDate(period), tw);
+    if (note) {
+      if (tw && res.estimatedDates.length > 0) {
+        note.hidden = false;
+        note.textContent = '≈ ' + res.estimatedDates.length + ' day(s) before ' + (rawData.hourlyExactFrom || 'hourly tracking') + ' estimated from your hour-of-day pattern';
       } else {
-        const capLabel = m.isFree ? 'Free' : ('$' + (m.monthlyCapUsd || '-') + ' cap (' + (m.leverage || '-') + 'x)');
-        const intelLabel = m.intelligence !== null ? ('Intelligence: <strong>' + m.intelligence + (m.intelligenceInheritedFrom ? '*' : '') + '</strong> | ') : '';
-        card = '<div class="pick-card">' +
-          '<div class="pick-tag">&#x1F3AF; Best Pick (Top Smart Score)</div>' +
-          '<div class="pick-title"><span>' + escHtml(m.name) + '</span><span class="badge ' + capBadgeClass(m.monthlyCapUsd || 0, m.isFree) + '">' + escHtml(capLabel) + '</span></div>' +
-          '<div class="pick-desc">' + intelLabel + 'Supports <strong>~' + fmtNum(m.safeTurnsPerDay || 0) + ' turns/day</strong> (' + fmtUsd(m.estTurnCost) + '/turn at your cache rate; uses ~' + m.poolDrainPer10TurnsPct + '% of its allowance per 10 turns). Role: ' + escHtml(m.role || '-') + '.</div>' +
-        '</div>';
+        note.hidden = true;
       }
-      document.getElementById('advisorPicksGrid').innerHTML = card;
+    }
+    return res.rows;
+  }
 
-      renderCatalogTable();
+  function filterRowsByDate(p) {
+    const rows = rawData.dailyModelRows || [];
+    const modelSel = document.getElementById('modelFilter').value;
+    const nowMs = Date.now();
+    const todayStr = istDateStr(nowMs);
+    const cycleStartStr = planSummary().cycleStartDateIst || todayStr;
+
+    let minDate = '0000-00-00', maxDate = '9999-99-99';
+    if (p === 'cycle') minDate = cycleStartStr;
+    else if (p === 'today') { minDate = todayStr; maxDate = todayStr; }
+    // Inclusive N-day windows: 7d = today + previous 6 days (not 8 calendar dates).
+    else if (p === '7d') minDate = istDateStr(nowMs - 6 * 86400000);
+    else if (p === '30d') minDate = istDateStr(nowMs - 29 * 86400000);
+    else if (p === '90d') minDate = istDateStr(nowMs - 89 * 86400000);
+    else if (p === 'custom') {
+      minDate = document.getElementById('dateFrom').value || '0000-00-00';
+      maxDate = document.getElementById('dateTo').value || '9999-99-99';
+    }
+    return rows.filter(r => r.usage_date >= minDate && r.usage_date <= maxDate && (modelSel === 'all' || r.model === modelSel) && !(p === 'cycle' && r.cycle_part === 'pre'));
+  }
+
+  function renderBrand() {
+    const g = planSummary();
+    const statusStr = rawData.lastSyncStatus || 'Unknown';
+    const isErr = statusStr.includes('ERR') || statusStr.includes('401') || statusStr.includes('403');
+    document.getElementById('brandPlan').textContent = (g.planName || '-') + ' plan';
+    document.getElementById('brandPlan').title = 'Detected by: ' + (g.planDetectedBy || '-');
+    document.getElementById('syncDot').className = 'dot' + (isErr ? ' err' : '');
+    document.getElementById('syncText').textContent = (isErr ? 'Cookie expired / auth error' : statusStr) +
+      (rawData.lastSyncTs ? ' · ' + fmtClock(rawData.lastSyncTs) : '');
+    document.getElementById('syncText').title = 'Last sync: ' + (rawData.lastSyncTs ? new Date(rawData.lastSyncTs).toLocaleString() : 'Never') + ' (Auto-sync: 15m)' +
+      (rawData.lastPushTs ? ' | Last push: ' + new Date(rawData.lastPushTs).toLocaleString() + ' ' + (rawData.lastPushStatus || '') : '');
+  }
+
+  function setQuota(key, valText, pct, footText, titleText) {
+    document.getElementById(key + 'Val').textContent = valText;
+    const bar = document.getElementById(key + 'Bar');
+    bar.style.width = Math.max(0, Math.min(100, Number(pct) || 0)) + '%';
+    bar.style.background = barColor(Number(pct) || 0);
+    document.getElementById(key + 'Foot').textContent = footText;
+    document.getElementById(key + 'Row').title = titleText;
+  }
+
+  // The three limits stay visible on every page, so they live in the rail.
+  function renderRail() {
+    const g = planSummary();
+    const rw = rawData.rollingWindows || { fiveHour: {}, weekly: {} };
+    const w5 = rw.fiveHour || {};
+    const w7 = rw.weekly || {};
+    const mp = rw.monthlyPool || null;
+    const cap5 = w5.limitCredits ?? g.fiveHourCredits ?? '-';
+    const cap7 = w7.limitCredits ?? g.weeklyCredits ?? '-';
+    const leftTxt = (w) => (w.leftCredits !== null && w.leftCredits !== undefined ? Number(w.leftCredits).toFixed(2) : '-');
+    const sourceTxt = (w) => w.windowExpired
+      ? 'snapshot expired, ledger usage since reset'
+      : (w.windowSource === 'cc-billing-limits' ? 'live CC window state' : 'ledger estimate');
+
+    const reset5 = w5.resetsInMinutes
+      ? 'Resets in ' + Math.floor(w5.resetsInMinutes / 60) + 'h ' + (w5.resetsInMinutes % 60) + 'm'
+      : 'Window idle';
+    setQuota('q5', (w5.usedPct || 0) + '%', w5.usedPct || 0, reset5,
+      'Used ' + Number(w5.usedCredits || 0).toFixed(2) + ' cr · ' + leftTxt(w5) + ' left of ' + cap5 + ' cr · ' + sourceTxt(w5));
+
+    const reset7 = (w7.resetsInMs || w7.resetsInHours)
+      ? 'Resets in ' + fmtResetDuration(w7.resetsInMs ?? (w7.resetsInHours * 3600000))
+      : 'Window idle';
+    setQuota('q7', (w7.usedPct || 0) + '%', w7.usedPct || 0, reset7,
+      'Used ' + Number(w7.usedCredits || 0).toFixed(2) + ' cr · ' + leftTxt(w7) + ' left of ' + cap7 + ' cr · ' + sourceTxt(w7));
+
+    if (mp && mp.granted) {
+      const used = Number(mp.used || 0);
+      const granted = Number(mp.granted);
+      const remaining = mp.remaining === null || mp.remaining === undefined ? null : Number(mp.remaining);
+      setQuota('qM', (remaining === null ? '-' : remaining.toFixed(2)) + ' cr', granted > 0 ? (used / granted) * 100 : 0,
+        used.toFixed(2) + ' of ' + granted + ' used',
+        'Monthly pool: ' + used.toFixed(2) + ' used, ' + (remaining === null ? '-' : remaining.toFixed(2)) + ' left of ' + granted + ' cr');
+    } else {
+      setQuota('qM', '-', 0, 'unavailable', 'Monthly pool snapshot unavailable');
+    }
+  }
+
+  function renderAlerts() {
+    const alerts = Array.isArray(rawData.alerts) ? rawData.alerts : [];
+    // Unmapped models burn at the 1x pool fallback, which UNDER-reads vs CC if
+    // their real cap is lower - surface as an informational (non-error) line.
+    const unmapped = Array.isArray(rawData.unmappedModels) ? rawData.unmappedModels : [];
+    const infoLines = (unmapped.length > 0 && !rawData.unmappedAlertDismissed)
+      ? [{ source: 'UNMAPPED', alertKey: rawData.unmappedAlertKey, message: 'Not in the plan model list, so credits use the 1.00x pool fallback: ' + unmapped.join(', ') + '. Force-fetch only helps if the docs list them; otherwise these are off-plan models.' }]
+      : [];
+    const allLines = alerts.concat(infoLines);
+    const box = document.getElementById('alerts');
+    if (allLines.length === 0) { box.hidden = true; return; }
+    box.hidden = false;
+    document.getElementById('alertList').innerHTML = allLines.map(a =>
+      '<div class="alert-item">' +
+        '<span><strong>[' + escHtml(a.source) + ']</strong> ' + escHtml(a.message) + '</span>' +
+        (a.alertKey
+          ? '<button type="button" class="btn-ghost btn-sm alert-dismiss-btn" data-alert-key="' + escAttr(a.alertKey || '') + '">Dismiss 24h</button>'
+          : '') +
+      '</div>'
+    ).join('');
+    document.querySelectorAll('.alert-dismiss-btn').forEach(btn => {
+      btn.addEventListener('click', () => dismissAlert(btn.dataset.alertKey));
+    });
+  }
+
+  // The rail hides its brand row on phones, so plan and sync status move into
+  // the subtitle there instead of disappearing.
+  const phoneMq = window.matchMedia('(max-width: 900px)');
+
+  function renderPageHeader() {
+    const g = planSummary();
+    const titles = { overview: 'Overview', trends: 'Trends', advisor: 'Plan advisor', system: 'System' };
+    document.getElementById('pageTitle').textContent = titles[activePage] || 'Overview';
+    const cycleTxt = 'cycle from ' + (g.cycleStartDateIst || '-') + ' IST' + (g.cycleFromSummary === false ? ' (est.)' : '') + ' · ' + (g.daysLeft ?? 30) + 'd left';
+    const context = phoneMq.matches
+      ? (g.planName || '-') + ' plan · ' + (rawData.lastSyncTs ? 'synced ' + fmtClock(rawData.lastSyncTs) : 'never synced') + ' · '
+      : '';
+    let sub;
+    if (activePage === 'overview' || activePage === 'trends') sub = context + periodLabel() + ' · ' + cycleTxt;
+    else if (activePage === 'advisor') sub = context + (g.planName || '-') + ' plan catalog · detected by ' + (g.planDetectedBy || '-');
+    else sub = 'Last sync ' + (rawData.lastSyncTs ? new Date(rawData.lastSyncTs).toLocaleString() : 'never') + ' · auto-sync every 15 min';
+    document.getElementById('pageSub').textContent = sub;
+  }
+
+  function renderOverview() {
+    const g = planSummary();
+    const paid = paidUsd();
+    const filtered = filterRowsByPeriod();
+    let planCost = 0, realPocket = 0, netSav = 0, poolPct = 0, wasted = 0;
+    let tokensTotal = 0, inTotal = 0, cached = 0;
+    const byModel = {};
+
+    for (const r of filtered) {
+      planCost += Number(r.plan_cost || 0);
+      realPocket += Number(r.effective_real_usd || 0);
+      netSav += Number(r.net_plan_savings_usd || 0);
+      poolPct += Number(r.pool_drain_pct || 0);
+      wasted += Number(r.failed_wasted_count || 0);
+      tokensTotal += Number(r.tokens_total || 0);
+      inTotal += Number(r.tokens_in_total || 0);
+      cached += Number(r.tokens_cached || 0);
+
+      if (!byModel[r.model]) {
+        byModel[r.model] = {
+          model: r.model, reqs: 0, wasted: 0, plan: 0, realPocket: 0, netSav: 0, creditsUsed: 0,
+          allowance: r.model_allowance_usd, leverage: r.leverage_multiplier,
+          free: Boolean(r.is_free_model), unmapped: Boolean(r.unmapped_model_allowance), reconciled: 0
+        };
+      }
+      const m = byModel[r.model];
+      m.reqs += Number(r.requests_count || 0);
+      m.wasted += Number(r.failed_wasted_count || 0);
+      m.plan += Number(r.plan_cost || 0);
+      m.realPocket += Number(r.effective_real_usd || 0);
+      m.netSav += Number(r.net_plan_savings_usd || 0);
+      m.creditsUsed += Number(r.credits_consumed || 0);
+      m.reconciled += Number(r.reconciled_requests || 0);
     }
 
-    function renderCatalogTable() {
-      const q = (document.getElementById('catalogSearch').value || '').toLowerCase().trim();
-      const list = (rawData.planCatalogModels || [])
-        .filter(m => !q || m.name.toLowerCase().includes(q) || m.slug.includes(q) || (m.role||'').toLowerCase().includes(q))
-        .sort((a, b) => {
-          const vA = a[catalogSortKey] ?? -1;
-          const vB = b[catalogSortKey] ?? -1;
-          if (typeof vA === 'string') return catalogSortAsc ? vA.localeCompare(vB) : vB.localeCompare(vA);
-          return catalogSortAsc ? (vA - vB) : (vB - vA);
-        });
+    document.getElementById('kpiApiValue').textContent = fmtUsd(planCost);
+    document.getElementById('kpiApiSub').textContent = 'Real pocket cost ' + fmtUsd(realPocket) + ' of $' + paid.toFixed(2);
+    const savEl = document.getElementById('kpiNetSavings');
+    savEl.textContent = (netSav >= 0 ? '+' : '') + fmtUsd(netSav);
+    savEl.className = 'stat-val ' + (netSav >= 0 ? 'pos' : 'neg');
+    document.getElementById('kpiNetSub').textContent = 'Pool drained in period ' + poolPct.toFixed(2) + '%';
+    document.getElementById('kpiCacheHit').textContent = pctOf(cached, inTotal);
+    document.getElementById('kpiTokens').textContent = fmtNum(tokensTotal);
+    document.getElementById('kpiTokensSub').textContent = 'Wasted turns: ' + wasted;
 
-      document.getElementById('catalogTableBody').innerHTML = list.length === 0
-        ? '<tr><td colspan="9" style="text-align:center;color:var(--muted);">No plan catalog models cached yet. Click Manual Refresh and check the model list box.</td></tr>'
-        : list.map(m => {
-            const intelTxt = m.intelligence !== null ? (m.intelligence + (m.intelligenceInheritedFrom ? ' *' : '')) : 'Unscored';
-            const capTxt = m.isFree ? 'Free (Unlimited)' : (m.monthlyCapUsd ? ('$' + m.monthlyCapUsd + ' (' + m.leverage + 'x)') : 'Unmapped');
-            const burnTxt = m.isFree ? 'Free' : ((m.creditBurnPerUsd !== null && m.creditBurnPerUsd !== undefined) ? (Number(m.creditBurnPerUsd).toFixed(2) + 'x') : '-');
-            const safeTxt = m.isFree ? 'Unlimited' : (m.safeTurnsPerDay !== null ? (fmtNum(m.safeTurnsPerDay) + ' / day') : '-');
-            const scoreTxt = m.smartScore !== null ? m.smartScore : '-';
-            const flexBadge = m.peakNote
-              ? ' <span class="badge ' + (m.isPeakActive ? 'badge-amber' : 'badge-ok') + '" title="' + escAttr(m.peakNote) + '">' + (m.isPeakActive ? 'Peak Now' : 'Off-Peak Now') + '</span>'
-              : '';
-            return '<tr>' +
-              '<td><strong>' + escHtml(m.name) + '</strong> <span style="color:var(--muted);font-size:0.74rem;">(' + escHtml(m.contextWindow) + ')</span>' + flexBadge + '</td>' +
-              '<td style="color:var(--muted)">' + escHtml(m.role || '-') + '</td>' +
-              '<td><strong>' + intelTxt + '</strong></td>' +
-              '<td><span class="badge ' + capBadgeClass(m.monthlyCapUsd || 0, m.isFree) + '">' + capTxt + '</span></td>' +
-              '<td><strong>' + escHtml(burnTxt) + '</strong></td>' +
-              '<td>' + fmtUsd(m.estTurnCost) + '</td>' +
-              '<td>' + m.poolDrainPer10TurnsPct + '%</td>' +
-              '<td><strong>' + safeTxt + '</strong></td>' +
-              '<td><span class="badge badge-ok">' + scoreTxt + '</span></td>' +
-            '</tr>';
-          }).join('');
+    // Cycle-level (not period-filtered): plan value against what was paid.
+    const netSavCycle = Number(g.trackedNetPlanSavings || 0);
+    document.getElementById('beVal').innerHTML =
+      '<b>' + (g.roiMultiplier || 0) + 'x</b> the $' + paid.toFixed(2) + ' paid · <b class="' + (netSavCycle >= 0 ? 'pos' : 'neg') + '">' +
+      (netSavCycle >= 0 ? '+' : '') + '$' + netSavCycle.toFixed(2) + '</b> net';
+    const beBar = document.getElementById('beBar');
+    beBar.style.width = Math.min(100, g.breakEvenPct || 0) + '%';
+    beBar.style.background = netSavCycle >= 0 ? 'var(--accent)' : 'var(--warn)';
+    document.getElementById('beFoot').innerHTML =
+      '<span>Cycle API value <b>$' + Number(g.trackedApiValueExtracted || 0).toFixed(2) + '</b></span>' +
+      '<span>Real pocket used <b>$' + Number(g.trackedRealPocketCost || 0).toFixed(2) + '</b></span>' +
+      '<span>Break-even progress <b>' + (g.breakEvenPct || 0) + '%</b></span>' +
+      '<span>Plan <b>' + escHtml(g.planName || '-') + '</b></span>';
+
+    const modelArr = Object.values(byModel).sort((a, b) => b.plan - a.plan);
+    document.getElementById('modelMeta').textContent = modelArr.length + ' used · sorted by API value';
+    document.getElementById('modelTableBody').innerHTML = modelArr.length === 0
+      ? '<tr><td colspan="7" class="empty">No usage recorded for the selected period.</td></tr>'
+      : modelArr.map(m => {
+          const allowTxt = m.free ? 'Free' : (m.unmapped ? 'Unmapped' : (m.allowance ? '$' + m.allowance : '-'));
+          const allowTitle = m.free
+            ? 'Free model: consumes no plan credits.'
+            : (m.unmapped
+                ? 'Not in the plan model list, so credits use the 1.00x pool fallback.'
+                : 'Monthly allowance on your plan' + (m.leverage ? ' (' + m.leverage + 'x what you paid)' : '') + '.');
+          const recChip = m.reconciled > 0
+            ? ' <span class="chip warn" title="' + m.reconciled + ' request(s) the usage feed never served, added from Command Code per-model totals with estimated tokens and cost.">+' + m.reconciled + ' rec</span>'
+            : '';
+          return '<tr>' +
+            '<td class="strong" title="' + escAttr(m.model) + '">' + escHtml(m.model) + '</td>' +
+            '<td>' + m.reqs + (m.wasted ? ' <span class="muted">(' + m.wasted + ')</span>' : '') + recChip + '</td>' +
+            '<td class="strong">' + fmtUsd(m.plan) + '</td>' +
+            '<td title="' + escAttr(allowTitle) + '">' + allowTxt + '</td>' +
+            '<td>' + Number(m.creditsUsed || 0).toFixed(2) + ' cr</td>' +
+            '<td>' + fmtUsd(m.realPocket) + '</td>' +
+            '<td class="' + (m.netSav >= 0 ? 'pos' : 'neg') + '">' + (m.netSav >= 0 ? '+' : '') + fmtUsd(m.netSav) + '</td>' +
+          '</tr>';
+        }).join('');
+  }
+
+  function renderTrends() {
+    const filtered = filterRowsByPeriod();
+    const byDate = {};
+    for (const r of filtered) {
+      byDate[r.usage_date] = (byDate[r.usage_date] || 0) + Number(r.plan_cost || 0);
     }
 
-    // Four cards: auth probe, sync coverage, row counts + storage, latencies.
-    function renderSysInfo() {
-      const sys = rawData.systemInfo || {}, t = sys.tables || {}, st = sys.storage || {}, lat = sys.latenciesMs || {}, cat = sys.catalog || {};
-      const g = planSummary();
-      const cov = rawData.lastSyncCoverage || null;
-      const p = rawData.authProbe;
-      const catSync = cat.lastCatalogSyncTs ? new Date(cat.lastCatalogSyncTs).toLocaleString() : 'Never';
-      const cards = [
-        {
-          label: 'Session Cookie Probe',
-          val: p ? ('usage ' + (p.usageStatus ?? '-') + ' | window ' + (p.windowStatus ?? '-')) : 'No sync yet',
-          sub: p ? (authProbeText(p) + ' | ' + new Date(p.ts).toLocaleString()) : 'Run Manual Refresh once'
-        },
-        {
-          label: 'Sync Coverage',
-          val: cov ? ((cov.totalFetched ?? 0) + ' requests' + (cov.gapSuspected ? ' (GAP' + (cov.reconciledRequests ? ', ' + cov.reconciledRequests + ' reconciled' : '') + ')' : '')) : 'No sync yet',
-          sub: (cov && cov.oldestFetchedIso ? 'Feed span: ' + new Date(cov.oldestFetchedIso).toLocaleString() + ' -> ' + new Date(cov.newestFetchedIso).toLocaleString() + ' | ' : '') +
-            (rawData.nextSyncDueTs ? 'Next adaptive sync: ' + new Date(rawData.nextSyncDueTs).toLocaleTimeString() + ' | ' : '') +
-            (rawData.hourlyExactFrom ? 'Hourly data exact from ' + escHtml(rawData.hourlyExactFrom) + ' | ' : '') +
-            'Plan: ' + escHtml(g.planName || '-') + ' (' + escHtml(g.planDetectedBy || '-') + ') | Catalog: ' + (cat.planModelsCount || 0) + ' models, ' + catSync
-        },
-        {
-          label: 'D1 Rows & Storage',
-          val: (t.totalRows || 0) + ' rows | ' + (st.sizeKb || 0) + ' KB',
-          sub: 'Daily: ' + (t.cc_daily_model_usage || 0) + ' (' + (t.activeDays || 0) + '/90 days) | Hourly: ' + (t.cc_hourly_model_usage || 0) + ' | Ledger: ' + (t.cc_request_credits || 0) + ' | Meta: ' + (t.cc_meta || 0)
-        },
-        {
-          label: 'Latencies',
-          val: 'Usage API: ' + (lat.usageApiMs || 0) + ' ms',
-          sub: 'Summary: ' + (lat.summaryApiMs || 0) + ' ms | Catalog: ' + (lat.catalogApiMs || 0) + ' ms | SQL read/write: ' + (lat.sqlReadMs || 0) + '/' + (lat.sqlWriteMs || 0) + ' ms | Colo: ' + escHtml(sys.edgeColo || 'N/A')
-        }
-      ];
-      document.getElementById('sysInfoGrid').innerHTML = cards
-        .map(c => '<div class="card"><div class="card-label">' + c.label + '</div><div class="card-val" style="font-size:1.1rem;">' + escHtml(c.val) + '</div><div class="card-sub">' + c.sub + '</div></div>').join('');
+    const dates = Object.keys(byDate).sort().reverse();
+    const maxSpend = Math.max(...Object.values(byDate), 0.0001);
+    document.getElementById('dailyChart').innerHTML = dates.length === 0
+      ? '<div class="muted">No usage recorded in the selected range.</div>'
+      : dates.map(d => '<div class="bar-row"><div class="bar-date">' + escHtml(d) + '</div>' +
+          '<div class="bar-track"><div class="bar-fill" style="width:' + Math.max(2, Math.round((byDate[d] / maxSpend) * 100)) + '%"></div></div>' +
+          '<div class="bar-amt">' + fmtUsd(byDate[d]) + '</div></div>').join('');
+
+    document.getElementById('dateTableBody').innerHTML = filtered.length === 0
+      ? '<tr><td colspan="9" class="empty">No date-wise rows for the selected range.</td></tr>'
+      : filtered.map(r => {
+          const marks = (r.estimated ? ' <span class="neg" title="No time of day stored for this date: share of the day estimated from your hour-of-day pattern.">≈</span>' : '') +
+            (r.cycle_part === 'pre' ? ' <span class="muted" title="Requests from before the current billing period started: this IST day spans two periods.">prev. cycle</span>' : '');
+          return '<tr><td>' + escHtml(r.usage_date) + marks + '</td>' +
+            '<td class="txt">' + escHtml(r.model) + '</td>' +
+            '<td>' + r.requests_count + '</td>' +
+            '<td>' + r.failed_wasted_count + '</td>' +
+            '<td>' + fmtNum(r.tokens_total) + '</td>' +
+            '<td>' + pctOf(r.tokens_cached, r.tokens_in_total) + '</td>' +
+            '<td class="strong">' + fmtUsd(r.plan_cost) + '</td>' +
+            '<td>' + Number(r.credits_consumed || 0).toFixed(2) + ' cr</td>' +
+            '<td>' + fmtUsd(r.effective_real_usd) + '</td></tr>';
+        }).join('');
+  }
+
+  function renderAdvisor() {
+    const g = planSummary();
+    const prof = g.avgTurnProfile || {};
+    document.getElementById('advDays').textContent = (g.daysLeft ?? 30) + ' days';
+    document.getElementById('advPool').textContent = (g.cyclePoolRemainingPct ?? 100) + '%';
+    document.getElementById('advPoolSub').textContent = '$' + (g.poolRemainingRealUsd ?? paidUsd()) + ' of $' + paidUsd().toFixed(2);
+    document.getElementById('advBudget').textContent = (g.safeDailyPoolBudgetPct ?? 3.33) + '%';
+    document.getElementById('advTurn').textContent = fmtNum(prof.avgTotalTokens || 0) + ' tokens';
+    document.getElementById('advTurnSub').textContent = (prof.avgCacheHitPct ?? 0) + '% cached';
+    renderCatalogTable();
+  }
+
+  // Sortable headers: the arrow has to follow the active sort key on every
+  // re-render, not just when the page is opened.
+  function renderCatalogHead() {
+    const daysLeft = planSummary().daysLeft ?? 30;
+    document.querySelectorAll('th.sortable').forEach(th => {
+      const key = th.dataset.sort;
+      th.textContent = (key === 'safeTurnsPerDay' ? 'Safe turns / day (' + daysLeft + 'd left)' : th.dataset.label) +
+        (key === catalogSortKey ? (catalogSortAsc ? ' ▲' : ' ▼') : '');
+      if (key === catalogSortKey) th.setAttribute('aria-sort', catalogSortAsc ? 'ascending' : 'descending');
+      else th.removeAttribute('aria-sort');
+    });
+  }
+
+  function renderCatalogTable() {
+    renderCatalogHead();
+    const q = (document.getElementById('catalogSearch').value || '').toLowerCase().trim();
+    const list = (rawData.planCatalogModels || [])
+      .filter(m => !q || m.name.toLowerCase().includes(q) || m.slug.includes(q) || (m.role || '').toLowerCase().includes(q))
+      .sort((a, b) => {
+        const vA = a[catalogSortKey] ?? -1;
+        const vB = b[catalogSortKey] ?? -1;
+        if (typeof vA === 'string') return catalogSortAsc ? vA.localeCompare(vB) : vB.localeCompare(vA);
+        return catalogSortAsc ? (vA - vB) : (vB - vA);
+      });
+
+    const topIsBest = catalogSortKey === 'smartScore' && !catalogSortAsc;
+    document.getElementById('catalogTableBody').innerHTML = list.length === 0
+      ? '<tr><td colspan="9" class="empty">No plan catalog models cached yet. Run Manual refresh with the model list box checked.</td></tr>'
+      : list.map((m, i) => {
+          const intelTxt = m.intelligence !== null ? (m.intelligence + (m.intelligenceInheritedFrom ? ' *' : '')) : 'Unscored';
+          const capTxt = m.isFree ? 'Free (unlimited)' : (m.monthlyCapUsd ? ('$' + m.monthlyCapUsd + ' (' + m.leverage + 'x)') : 'Unmapped');
+          const burnTxt = m.isFree ? 'Free' : ((m.creditBurnPerUsd !== null && m.creditBurnPerUsd !== undefined) ? (Number(m.creditBurnPerUsd).toFixed(2) + 'x') : '-');
+          const safeTxt = m.isFree ? 'Unlimited' : (m.safeTurnsPerDay !== null ? (fmtNum(m.safeTurnsPerDay) + ' / day') : '-');
+          const scoreTxt = m.smartScore !== null ? m.smartScore : '-';
+          const flexChip = m.peakNote
+            ? ' <span class="chip ' + (m.isPeakActive ? 'warn' : 'pos') + '" title="' + escAttr(m.peakNote) + '">' + (m.isPeakActive ? 'Peak now' : 'Off-peak now') + '</span>'
+            : '';
+          const bestChip = (topIsBest && i === 0) ? ' <span class="chip pos">Best pick</span>' : '';
+          return '<tr class="' + ((topIsBest && i === 0) ? 'top' : '') + '">' +
+            '<td class="strong">' + escHtml(m.name) + ' <span class="muted">(' + escHtml(m.contextWindow) + ')</span>' + flexChip + bestChip + '</td>' +
+            '<td class="txt muted">' + escHtml(m.role || '-') + '</td>' +
+            '<td class="strong">' + intelTxt + '</td>' +
+            '<td><span class="' + chipClass(m.monthlyCapUsd || 0, m.isFree) + '">' + capTxt + '</span></td>' +
+            '<td class="strong">' + escHtml(burnTxt) + '</td>' +
+            '<td>' + fmtUsd(m.estTurnCost) + '</td>' +
+            '<td>' + m.poolDrainPer10TurnsPct + '%</td>' +
+            '<td class="strong">' + safeTxt + '</td>' +
+            '<td><span class="chip pos">' + scoreTxt + '</span></td>' +
+          '</tr>';
+        }).join('');
+  }
+
+  function kvRow(label, val, sub) {
+    return '<div class="kv-row"><div class="kv-label">' + escHtml(label) + '</div>' +
+      '<div class="kv-val">' + escHtml(val) + '</div>' +
+      '<div class="kv-sub">' + escHtml(sub || '') + '</div></div>';
+  }
+
+  function renderSystem() {
+    const sys = rawData.systemInfo || {}, t = sys.tables || {}, st = sys.storage || {}, lat = sys.latenciesMs || {}, cat = sys.catalog || {};
+    const g = planSummary();
+    const cov = rawData.lastSyncCoverage || null;
+    const p = rawData.authProbe;
+    const rw = rawData.rollingWindows || { fiveHour: {}, weekly: {} };
+    const w5 = rw.fiveHour || {}, w7 = rw.weekly || {}, mp = rw.monthlyPool || null;
+    const cap5 = w5.limitCredits ?? g.fiveHourCredits ?? '-';
+    const cap7 = w7.limitCredits ?? g.weeklyCredits ?? '-';
+    const leftTxt = (w) => (w.leftCredits !== null && w.leftCredits !== undefined ? Number(w.leftCredits).toFixed(2) : '-');
+
+    // Quota windows: what the rail bars are built from, with the detail that
+    // does not fit in the rail.
+    const wlFetchedAt = Number(rw.windowLimitsFetchedAt) || 0;
+    const wlAgeTxt = wlFetchedAt ? (Math.max(0, Math.round((Date.now() - wlFetchedAt) / 60000)) + 'm ago') : '-';
+    const live = w7.windowSource === 'cc-billing-limits';
+    const srcTxt = live
+      ? 'Command Code live window state - snapshot fetched ' + wlAgeTxt
+      : (w7.windowExpired ? 'expired CC snapshot + ledger since reset (fetched ' + wlAgeTxt + ')' : 'local ledger estimate');
+    const reset5 = w5.resetsInMinutes
+      ? ('Resets in ' + Math.floor(w5.resetsInMinutes / 60) + 'h ' + (w5.resetsInMinutes % 60) + 'm' + (w5.resetsAtIso ? ' - at ' + new Date(w5.resetsAtIso).toLocaleTimeString() : ''))
+      : 'Window idle (5h)';
+    const reset7 = (w7.resetsInMs || w7.resetsInHours)
+      ? ('Resets in ' + fmtResetDuration(w7.resetsInMs ?? (w7.resetsInHours * 3600000)) + (w7.resetsAtIso ? ' - at ' + new Date(w7.resetsAtIso).toLocaleString() : ''))
+      : 'Window idle (7d)';
+    const weeklyExtras = [
+      w7.windowOpenedAt ? 'Window opened ' + new Date(w7.windowOpenedAt).toLocaleString() + (live ? ' (CC window anchor)' : ' (first tracked request)') : '',
+      Array.isArray(w7.topModels) && w7.topModels.length
+        ? 'Top credit consumers this billing period (per CC): ' + w7.topModels.slice(0, 5).map(x => x.slug + ' ' + Number(x.credits).toFixed(1) + 'cr').join(' | ')
+        : ''
+    ].filter(Boolean).join(' · ');
+
+    const winRows = [
+      kvRow('Bar source', srcTxt, 'The request feed only exposes the last 100 requests of the last 24h, so the local ledger is a fallback estimate.'),
+      kvRow('5-hour window', Number(w5.usedCredits || 0).toFixed(2) + ' / ' + cap5 + ' cr (' + (w5.usedPct || 0) + '%)', leftTxt(w5) + ' left · ' + reset5),
+      kvRow('Weekly window', Number(w7.usedCredits || 0).toFixed(2) + ' / ' + cap7 + ' cr (' + (w7.usedPct || 0) + '%)', leftTxt(w7) + ' left · ' + reset7 + (weeklyExtras ? ' · ' + weeklyExtras : '')),
+      kvRow('Monthly pool', mp ? (Number(mp.used || 0).toFixed(2) + ' used, ' + (mp.remaining === null || mp.remaining === undefined ? '-' : Number(mp.remaining).toFixed(2)) + ' left of ' + mp.granted + ' cr') : '-', 'From Command Code billing snapshot'),
+      kvRow('Usage feed', (cov ? (cov.totalFetched ?? 0) : 0) + ' requests fetched at the last sync',
+        cov && cov.gapSuspected
+          ? 'GAP: more than 100 requests since the previous sync' + (cov.reconciledRequests ? ' - ' + cov.reconciledRequests + ' reconciled from CC per-model totals (estimated tokens/cost).' : ' - reconciling once CC per-model totals are available.')
+          : 'No gap suspected between syncs.')
+    ].join('');
+    document.getElementById('winDiag').innerHTML = winRows;
+
+    const catSync = cat.lastCatalogSyncTs ? new Date(cat.lastCatalogSyncTs).toLocaleString() : 'Never';
+    const sysRows = [
+      kvRow('Session cookie probe', p ? ('usage ' + (p.usageStatus ?? '-') + ' | window ' + (p.windowStatus ?? '-')) : 'No sync yet',
+        p ? (authProbeText(p) + ' | ' + new Date(p.ts).toLocaleString()) : 'Run Manual refresh once'),
+      kvRow('Sync coverage', cov ? ((cov.totalFetched ?? 0) + ' requests' + (cov.gapSuspected ? ' (GAP' + (cov.reconciledRequests ? ', ' + cov.reconciledRequests + ' reconciled' : '') + ')' : '')) : 'No sync yet',
+        (cov && cov.oldestFetchedIso ? 'Feed span: ' + new Date(cov.oldestFetchedIso).toLocaleString() + ' -> ' + new Date(cov.newestFetchedIso).toLocaleString() + ' | ' : '') +
+        (rawData.nextSyncDueTs ? 'Next adaptive sync: ' + new Date(rawData.nextSyncDueTs).toLocaleTimeString() + ' | ' : '') +
+        (rawData.hourlyExactFrom ? 'Hourly data exact from ' + rawData.hourlyExactFrom + ' | ' : '') +
+        'Plan: ' + (g.planName || '-') + ' (' + (g.planDetectedBy || '-') + ') | Catalog: ' + (cat.planModelsCount || 0) + ' models, ' + catSync),
+      kvRow('D1 rows & storage', (t.totalRows || 0) + ' rows | ' + (st.sizeKb || 0) + ' KB',
+        'Daily: ' + (t.cc_daily_model_usage || 0) + ' (' + (t.activeDays || 0) + '/90 days) | Hourly: ' + (t.cc_hourly_model_usage || 0) + ' | Ledger: ' + (t.cc_request_credits || 0) + ' | Meta: ' + (t.cc_meta || 0)),
+      kvRow('Latencies', 'Usage API: ' + (lat.usageApiMs || 0) + ' ms',
+        'Summary: ' + (lat.summaryApiMs || 0) + ' ms | Catalog: ' + (lat.catalogApiMs || 0) + ' ms | SQL read/write: ' + (lat.sqlReadMs || 0) + '/' + (lat.sqlWriteMs || 0) + ' ms | Colo: ' + (sys.edgeColo || 'N/A'))
+    ].join('');
+    document.getElementById('sysInfo').innerHTML = sysRows;
+  }
+
+  function renderAll() {
+    renderBrand();
+    renderRail();
+    renderAlerts();
+    renderPageHeader();
+    renderActivePage();
+    initSmartTooltips();
+  }
+
+  function openModal() { document.getElementById('modalMsg').textContent = ''; document.getElementById('refreshModal').style.display = 'flex'; }
+  function closeModal() { document.getElementById('refreshModal').style.display = 'none'; }
+
+  async function submitRefresh() {
+    const username = document.getElementById('authUser').value.trim();
+    const password = document.getElementById('authPass').value.trim();
+    const cookie = document.getElementById('authCookie').value.trim();
+    const forceCatalogSync = document.getElementById('forceCatalogCheck').checked;
+    const msg = document.getElementById('modalMsg');
+    msg.textContent = 'Syncing usage & selected dynamic catalogs...';
+    try {
+      const res = await fetch('/api/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password, cookie, forceCatalogSync })
+      });
+      const out = await res.json();
+      if (!res.ok || !out.ok) { msg.textContent = out.error || 'Sync failed'; return; }
+      adminCreds = { username, password };
+      rawData = out.data;
+      lastDataFetchTs = Date.now();
+      initModelDropdowns();
+      renderAll();
+      // /api/refresh returns ok:true even when the CC sync itself 401'd -
+      // surface the real error instead of a false "Synced!".
+      const probeLine = (out.syncResult && out.syncResult.authProbe) ? ' [' + authProbeText(out.syncResult.authProbe) + ']' : '';
+      if (out.syncResult && out.syncResult.ok === false) {
+        msg.textContent = 'Sync ran but CC rejected the cookie: ' + (out.syncResult.error || 'auth error') + probeLine;
+        setTimeout(closeModal, 8000);
+      } else {
+        msg.textContent = 'Synced! (+' + (out.syncResult.newRecordsCount || 0) + ' new entries, plan: ' + (out.syncResult.plan || '-') + ')' + (out.syncResult.cookieRotated ? ' | session cookie auto-rotated' : '') + probeLine;
+        setTimeout(closeModal, 1500);
+      }
+    } catch (e) { msg.textContent = 'Error: ' + e.message; }
+  }
+
+  function copyBookmarklet() {
+    const origin = window.location.origin;
+    const msg = document.getElementById('modalMsg');
+    // NOTE: fill in your admin username below (password stays server-side in ADMIN_PASS).
+    const bmUser = 'REPLACE_WITH_ADMIN_USER';
+    // Pushes usage ledger + LIVE window state + per-model credits from the
+    // logged-in commandcode.ai session (credentials:'include'), so the tracker
+    // stays fed even when the stored session cookie is dead - HttpOnly cookies
+    // can never be read by a bookmarklet, but they ARE sent on these fetches.
+    // RUN IT WHILE commandcode.ai IS OPEN AND LOGGED IN on that device/browser.
+    // void() wrapper so iOS Safari doesn't blank the page; per-endpoint statuses
+    // are reported in the alert so any failure leg is visible instantly.
+    const bm = "javascript:void((async()=>{try{const u=prompt('Tracker username:','" + bmUser + "');if(!u)return;const p=prompt('Tracker password:');if(!p)return;const st=[];let byModel=null;let bmWin=null;try{const b=await fetch('https://api.commandcode.ai/internal/usage/by-model',{credentials:'include'});st.push('by-model:'+b.status);if(b.ok){const bd=await b.json();if(bd&&Array.isArray(bd.data)){byModel=bd.data;bmWin=bd.window||null;}}}catch(e){st.push('by-model:ERR');}let d={usages:[]};try{const r=await fetch('https://api.commandcode.ai/internal/usage?limit=100',{credentials:'include'});st.push('usage:'+r.status);if(r.ok){d=await r.json();}}catch(e){st.push('usage:ERR');}let wl=null;try{const w=await fetch('https://api.commandcode.ai/internal/billing/credits',{credentials:'include'});st.push('bars:'+w.status);if(w.ok){const wd=await w.json();if(wd&&wd.windowLimits&&wd.windowLimits.fiveHour&&wd.windowLimits.weekly){wl={fiveHour:wd.windowLimits.fiveHour,weekly:wd.windowLimits.weekly,monthlyRemaining:(wd.credits&&wd.credits.monthlyCredits)||0,monthlyGranted:(wd.credits&&wd.credits.monthlyCreditsGranted)||null,ts:Date.now()};}}}catch(e){st.push('bars:ERR');}const s=await fetch('" + origin + "/api/push',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p,usages:d.usages||[],windowLimits:wl,byModel:byModel,byModelWindow:bmWin})});st.push('push:'+s.status);const j=await s.json();alert(s.ok?('CC Tracker pushed ['+st.join(', ')+'] +'+(j.newRecordsCount||0)+' new requests'+(wl?' + live bars':'')+(byModel?' + by-model':'')):('Push failed: '+(j.error||s.status)+' ['+st.join(', ')+']'));}catch(e){alert('Sync failed: '+e.message);}})());";
+    const done = () => { msg.textContent = 'Bookmarklet copied! Run it while commandcode.ai is OPEN + logged in. Alert shows per-endpoint statuses (usage / bars / by-model / push).'; };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(bm).then(done).catch(() => fallbackCopyBookmarklet(bm, msg));
+    } else {
+      fallbackCopyBookmarklet(bm, msg);
     }
+  }
 
-    function renderAll() {
-      renderHeaderAndAlerts();
-      renderActiveTab();
-      initSmartTooltips();
+  function fallbackCopyBookmarklet(bm, msg) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = bm;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      msg.textContent = 'Bookmarklet copied!';
+    } catch (e) {
+      msg.textContent = 'Copy failed - clipboard unavailable. Paste manually from the worker file.';
     }
+  }
 
-    function openModal() { document.getElementById('modalMsg').textContent = ''; document.getElementById('refreshModal').style.display = 'flex'; }
-    function closeModal() { document.getElementById('refreshModal').style.display = 'none'; }
-
-    async function submitRefresh() {
-      const username = document.getElementById('authUser').value.trim();
-      const password = document.getElementById('authPass').value.trim();
-      const cookie = document.getElementById('authCookie').value.trim();
-      const forceCatalogSync = document.getElementById('forceCatalogCheck').checked;
-      const msg = document.getElementById('modalMsg');
-      msg.textContent = 'Syncing usage & selected dynamic catalogs...';
-      try {
-        const res = await fetch('/api/refresh', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password, cookie, forceCatalogSync })
-        });
-        const out = await res.json();
-        if (!res.ok || !out.ok) { msg.textContent = out.error || 'Sync failed'; return; }
-        adminCreds = { username, password };
-        rawData = out.data;
-        lastDataFetchTs = Date.now();
+  // Pull fresh /api/data at most once per 15 minutes while the tab is visible.
+  async function checkAutoRefreshOnFocus() {
+    if (document.visibilityState !== 'visible' || Date.now() - lastDataFetchTs < DATA_REFRESH_MS) return;
+    try {
+      const data = await fetchData();
+      if (data) {
+        rawData = data;
         initModelDropdowns();
         renderAll();
-        // /api/refresh returns ok:true even when the CC sync itself 401'd -
-        // surface the real error instead of a false "Synced!".
-        const probeLine = (out.syncResult && out.syncResult.authProbe) ? ' [' + authProbeText(out.syncResult.authProbe) + ']' : '';
-        if (out.syncResult && out.syncResult.ok === false) {
-          msg.textContent = 'Sync ran but CC rejected the cookie: ' + (out.syncResult.error || 'auth error') + probeLine;
-          setTimeout(closeModal, 8000);
-        } else {
-          msg.textContent = 'Synced! (+' + (out.syncResult.newRecordsCount || 0) + ' new entries, plan: ' + (out.syncResult.plan || '-') + ')' + (out.syncResult.cookieRotated ? ' | session cookie auto-rotated' : '') + probeLine;
-          setTimeout(closeModal, 1500);
-        }
-      } catch (e) { msg.textContent = 'Error: ' + e.message; }
-    }
-
-    function copyBookmarklet() {
-      const origin = window.location.origin;
-      const msg = document.getElementById('modalMsg');
-      // NOTE: fill in your admin username below (password stays server-side in ADMIN_PASS).
-      const bmUser = 'REPLACE_WITH_ADMIN_USER';
-      // Pushes usage ledger + LIVE window state + per-model credits from the
-      // logged-in commandcode.ai session (credentials:'include'), so the tracker
-      // stays fed even when the stored session cookie is dead - HttpOnly cookies
-      // can never be read by a bookmarklet, but they ARE sent on these fetches.
-      // RUN IT WHILE commandcode.ai IS OPEN AND LOGGED IN on that device/browser.
-      // void() wrapper so iOS Safari doesn't blank the page; per-endpoint statuses
-      // are reported in the alert so any failure leg is visible instantly.
-      const bm = "javascript:void((async()=>{try{const u=prompt('Tracker username:','" + bmUser + "');if(!u)return;const p=prompt('Tracker password:');if(!p)return;const st=[];let byModel=null;let bmWin=null;try{const b=await fetch('https://api.commandcode.ai/internal/usage/by-model',{credentials:'include'});st.push('by-model:'+b.status);if(b.ok){const bd=await b.json();if(bd&&Array.isArray(bd.data)){byModel=bd.data;bmWin=bd.window||null;}}}catch(e){st.push('by-model:ERR');}let d={usages:[]};try{const r=await fetch('https://api.commandcode.ai/internal/usage?limit=100',{credentials:'include'});st.push('usage:'+r.status);if(r.ok){d=await r.json();}}catch(e){st.push('usage:ERR');}let wl=null;try{const w=await fetch('https://api.commandcode.ai/internal/billing/credits',{credentials:'include'});st.push('bars:'+w.status);if(w.ok){const wd=await w.json();if(wd&&wd.windowLimits&&wd.windowLimits.fiveHour&&wd.windowLimits.weekly){wl={fiveHour:wd.windowLimits.fiveHour,weekly:wd.windowLimits.weekly,monthlyRemaining:(wd.credits&&wd.credits.monthlyCredits)||0,monthlyGranted:(wd.credits&&wd.credits.monthlyCreditsGranted)||null,ts:Date.now()};}}}catch(e){st.push('bars:ERR');}const s=await fetch('" + origin + "/api/push',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p,usages:d.usages||[],windowLimits:wl,byModel:byModel,byModelWindow:bmWin})});st.push('push:'+s.status);const j=await s.json();alert(s.ok?('CC Tracker pushed ['+st.join(', ')+'] +'+(j.newRecordsCount||0)+' new requests'+(wl?' + live bars':'')+(byModel?' + by-model':'')):('Push failed: '+(j.error||s.status)+' ['+st.join(', ')+']'));}catch(e){alert('Sync failed: '+e.message);}})());";
-      const done = () => { msg.textContent = 'Bookmarklet copied! Run it while commandcode.ai is OPEN + logged in. Alert shows per-endpoint statuses (usage / bars / by-model / push).'; };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(bm).then(done).catch(() => fallbackCopyBookmarklet(bm, msg));
-      } else {
-        fallbackCopyBookmarklet(bm, msg);
       }
-    }
-
-    function fallbackCopyBookmarklet(bm, msg) {
+    } catch (_) {}
+  }
+  // Stale page loads sync in the background; poll briefly so the view catches up without a reload.
+  async function refreshAfterBackgroundSync() {
+    const stale = !rawData.lastSyncTs || (Date.now() - rawData.lastSyncTs >= DATA_REFRESH_MS);
+    if (!stale) return;
+    const before = rawData.lastSyncTs || 0;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await new Promise(r => setTimeout(r, 5000));
       try {
-        const ta = document.createElement('textarea');
-        ta.value = bm;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        msg.textContent = 'Bookmarklet copied!';
-      } catch (e) {
-        msg.textContent = 'Copy failed - clipboard unavailable. Paste manually from the worker file.';
-      }
-    }
-
-    // Pull fresh /api/data at most once per 15 minutes while the tab is visible.
-    async function checkAutoRefreshOnFocus() {
-      if (document.visibilityState !== 'visible' || Date.now() - lastDataFetchTs < DATA_REFRESH_MS) return;
-      try {
-        const data = await fetchData();
-        if (data) {
-          rawData = data;
-          initModelDropdowns();
-          renderAll();
+        const next = await fetchData();
+        if (next) {
+          // Failed syncs do not advance lastSyncTs, so also react to status/alert changes.
+          const changed = next.lastSyncTs > before
+            || next.lastSyncStatus !== rawData.lastSyncStatus
+            || (next.alerts || []).length !== (rawData.alerts || []).length;
+          if (changed) {
+            rawData = next;
+            initModelDropdowns();
+            renderAll();
+            return;
+          }
         }
       } catch (_) {}
     }
-    // Stale page loads sync in the background; poll briefly so the view catches up without a reload.
-    async function refreshAfterBackgroundSync() {
-      const stale = !rawData.lastSyncTs || (Date.now() - rawData.lastSyncTs >= DATA_REFRESH_MS);
-      if (!stale) return;
-      const before = rawData.lastSyncTs || 0;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        await new Promise(r => setTimeout(r, 5000));
-        try {
-          const next = await fetchData();
-          if (next) {
-            // Failed syncs do not advance lastSyncTs, so also react to status/alert changes.
-            const changed = next.lastSyncTs > before
-              || next.lastSyncStatus !== rawData.lastSyncStatus
-              || (next.alerts || []).length !== (rawData.alerts || []).length;
-            if (changed) {
-              rawData = next;
-              initModelDropdowns();
-              renderAll();
-              return;
-            }
-          }
-        } catch (_) {}
-      }
-    }
+  }
 
-    document.addEventListener('visibilitychange', checkAutoRefreshOnFocus);
-    setInterval(checkAutoRefreshOnFocus, 60000);
+  document.addEventListener('visibilitychange', checkAutoRefreshOnFocus);
+  setInterval(checkAutoRefreshOnFocus, 60000);
 
-    initModelDropdowns();
-    renderAll();
-    refreshAfterBackgroundSync();
-  </script>
+  document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', () => switchPage(b.dataset.page)));
+  document.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => setPeriod(b.dataset.period)));
+  document.getElementById('modelFilter').addEventListener('change', () => renderActivePage());
+  document.getElementById('dateFrom').addEventListener('change', () => setPeriod('custom'));
+  document.getElementById('dateTo').addEventListener('change', () => setPeriod('custom'));
+  document.getElementById('hourFrom').addEventListener('change', onTimeWindowChange);
+  document.getElementById('hourTo').addEventListener('change', onTimeWindowChange);
+  document.getElementById('openRefresh').addEventListener('click', openModal);
+  if (phoneMq.addEventListener) phoneMq.addEventListener('change', renderPageHeader);
+  else if (phoneMq.addListener) phoneMq.addListener(renderPageHeader);
+  document.querySelectorAll('th.sortable').forEach(th => {
+    th.addEventListener('click', () => sortCatalog(th.dataset.sort));
+    th.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sortCatalog(th.dataset.sort); }
+    });
+  });
+
+  initModelDropdowns();
+  renderAll();
+  refreshAfterBackgroundSync();
+</script>
 </body>
 </html>`;
 }
