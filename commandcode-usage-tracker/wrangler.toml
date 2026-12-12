@@ -1,17 +1,24 @@
-# Name, entry point, and compatibility date
-name = "commandcode-usage-tracker"
+# Name, entry point, and compatibility date (as deployed)
+name = "cc-tracker"
 main = "worker.js"
-compatibility_date = "2026-10-01"
+compatibility_date = "2026-10-24"
+
+# Served from the custom domain only: the workers.dev URL would bypass the WAF
+# geo-block and rate limits on that host.
+workers_dev = false
+preview_urls = false
+
+# ADMIN_USER is a plain-text var set in the dashboard; without this a deploy
+# deletes it and admin login (Manual Refresh, dismiss, bookmarklet push) 401s.
+keep_vars = true
 
 # Fires every minute; the Worker only syncs when its adaptive due time has passed
 # (every 1-5 min depending on request rate), otherwise a run is one D1 read.
 [triggers]
 crons = ["* * * * *"]
 
-# D1 database binding (create first, then paste the database_id)
-#   wrangler d1 create cc-usage-db
-#   wrangler d1 execute cc-usage-db --remote --file=./schema.sql
+# D1 database binding
 [[d1_databases]]
 binding = "DB"
 database_name = "cc-usage-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "72894093-43d7-47fd-8b2e-72baf3d685d5"
