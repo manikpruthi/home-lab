@@ -2480,10 +2480,12 @@ async function getDashboardAggregates(db, edgeColo = "UNKNOWN", opts = {}) {
       : (hasStoredCredits && stickerValue > 0
           ? Number((storedCredits / stickerValue).toFixed(3))
           : ((capUsd && capUsd > 0) ? Number((monthlyPoolUsd / capUsd).toFixed(3)) : null));
+    // Six decimals: the cycle totals are the sum of these rows and have to match
+    // Command Code's own period numbers, which carry more precision than 4 dp.
     const creditsConsumed = isFreeModel ? 0
       : (hasStoredCredits
-          ? Number(storedCredits.toFixed(4))
-          : ((creditBurnPerUsd !== null) ? Number((stickerValue * creditBurnPerUsd).toFixed(4)) : 0));
+          ? Number(storedCredits.toFixed(6))
+          : ((creditBurnPerUsd !== null) ? Number((stickerValue * creditBurnPerUsd).toFixed(6)) : 0));
     const poolDrainFraction = isFreeModel ? 0 : (creditsConsumed / monthlyPoolUsd);
     const realPocketCost = poolDrainFraction * paidUsd;
     const netPlanSavings = unmappedAllowance ? 0 : (Number(r.plan_cost || 0) - realPocketCost);
@@ -2504,7 +2506,7 @@ async function getDashboardAggregates(db, edgeColo = "UNKNOWN", opts = {}) {
       unmapped_model_allowance: unmappedAllowance,
       credit_burn_per_usd: creditBurnPerUsd,
       credits_consumed: creditsConsumed,
-      pool_drain_pct: Number((poolDrainFraction * 100).toFixed(2)),
+      pool_drain_pct: Number((poolDrainFraction * 100).toFixed(4)),
       effective_real_usd: realPocketCost,
       net_plan_savings_usd: netPlanSavings,
       leverage_multiplier: leverage,
@@ -2547,14 +2549,116 @@ async function getDashboardAggregates(db, edgeColo = "UNKNOWN", opts = {}) {
   for (const acc of splitByModel.values()) {
     if (acc.deriveCredits) acc.credits_consumed = -1;
   }
-  const rowsForEnrich = [];
+  // Only split a model whose hourly buckets cover the whole daily row.
+  const splittable = new Set();
   for (const r of rawRows) {
-    if (r.usage_date !== cycleStartDateIst) { rowsForEnrich.push(r); continue; }
+    if (r.usage_date !== cycleStartDateIst) continue;
     const inRow = splitByModel.get(`${r.model}|in`);
     const preRow = splitByModel.get(`${r.model}|pre`);
     const hourlyReqs = (inRow ? inRow.requests_count : 0) + (preRow ? preRow.requests_count : 0);
-    // Only trust the split when the hourly buckets cover the whole daily row.
-    if ((!inRow && !preRow) || hourlyReqs !== Number(r.requests_count || 0)) { rowsForEnrich.push(r); continue; }
+    if ((inRow || preRow) && hourlyReqs === Number(r.requests_count || 0)) splittable.add(r.model);
+  }
+
+  // The boundary hour is only partly in this period and the tracker cannot tell
+  // which of its requests. Command Code's own per-model totals for the period can:
+  // what the cycle already counts plus the in-period share of that hour has to add
+  // up to them. Trim the hour's "in" row down to that share - never up, so a feed
+  // gap stays a gap for reconciliation - and hand the rest back to the previous
+  // period.
+  const byModelPeriod = safeJsonParse(metaMap.cc_by_model_json, null);
+  const byModelFromMs = byModelPeriod && byModelPeriod.window && byModelPeriod.window.from
+    ? new Date(byModelPeriod.window.from).getTime() : NaN;
+  const ccPeriodModels = (Number.isFinite(byModelFromMs) && Math.abs(byModelFromMs - periodStartMs) < 1000 && Array.isArray(byModelPeriod.data))
+    ? new Map(byModelPeriod.data.map(r => [r.model, r]))
+    : null;
+  const ccPeriodCost = billingSummary ? Number(billingSummary.totalCost) : NaN;
+  if (ccPeriodModels && Number.isFinite(ccPeriodCost)) {
+    // Everything the cycle counts besides the boundary hour's "in" rows.
+    const counted = new Map();
+    let countedCost = 0;
+    for (const r of rawRows) {
+      if (r.usage_date < cycleStartDateIst) continue;
+      if (r.usage_date === cycleStartDateIst && splittable.has(r.model)) continue;
+      const a = counted.get(r.model) || { requests: 0, credits: 0, creditsUnknown: false };
+      a.requests += Number(r.requests_count || 0);
+      const cr = Number(r.credits_consumed);
+      if (Number.isFinite(cr) && cr >= 0) a.credits += cr;
+      else a.creditsUnknown = true;
+      counted.set(r.model, a);
+      countedCost += Number(r.plan_cost || 0);
+    }
+
+    const trimmed = [];
+    let everyInRowTrimmed = true;
+    for (const [key, inRow] of splitByModel) {
+      if (!key.endsWith("|in")) continue;
+      const cc = ccPeriodModels.get(inRow.model);
+      const have = counted.get(inRow.model) || { requests: 0, credits: 0, creditsUnknown: false };
+      const reqIn = cc ? Number(cc.requests) - have.requests : NaN;
+      const credIn = (cc && !have.creditsUnknown && !inRow.deriveCredits)
+        ? Number(cc.consumedMonthlyCredits) - have.credits : NaN;
+      if (Number.isFinite(reqIn) && Number.isFinite(credIn)
+        && reqIn >= 0 && reqIn <= inRow.requests_count
+        && credIn >= 0 && credIn <= inRow.credits_consumed) {
+        trimmed.push({ inRow, reqIn, credIn, hourCost: inRow.plan_cost, before: null });
+      } else {
+        everyInRowTrimmed = false;
+      }
+    }
+
+    if (trimmed.length > 0) {
+      // Tokens and failed turns follow the trimmed share of the hour's requests;
+      // cost and the sticker components follow its credits, so the row keeps the
+      // hour's own burn ratio.
+      const REQ_FIELDS = ["failed_wasted_count", "tokens_in_total", "tokens_in_fresh", "tokens_cached", "tokens_out", "reconciled_requests"];
+      const CRED_FIELDS = ["input_cost", "cache_cost", "output_cost"];
+      for (const t of trimmed) {
+        const inRow = t.inRow;
+        const reqShare = inRow.requests_count > 0 ? t.reqIn / inRow.requests_count : 0;
+        const credShare = inRow.credits_consumed > 0 ? t.credIn / inRow.credits_consumed : 0;
+        t.before = { credits: inRow.credits_consumed, fields: {} };
+        for (const f of SUM_FIELDS) t.before.fields[f] = inRow[f];
+        for (const f of REQ_FIELDS) inRow[f] = Math.round(inRow[f] * reqShare);
+        for (const f of CRED_FIELDS) inRow[f] = inRow[f] * credShare;
+        inRow.plan_cost = inRow.plan_cost * credShare;
+        inRow.requests_count = t.reqIn;
+        inRow.credits_consumed = t.credIn;
+        if (inRow.reconciled_requests > inRow.requests_count) inRow.reconciled_requests = inRow.requests_count;
+      }
+      // Command Code publishes the period cost only as a total, so the trimmed
+      // rows share whatever the cycle still owes, as long as it fits in the hour.
+      if (everyInRowTrimmed) {
+        const trimmedCost = trimmed.reduce((s, t) => s + t.inRow.plan_cost, 0);
+        const hourCost = trimmed.reduce((s, t) => s + t.hourCost, 0);
+        const owed = ccPeriodCost - countedCost;
+        if (trimmedCost > 0 && owed >= 0 && owed <= hourCost) {
+          const k = owed / trimmedCost;
+          if (trimmed.every(t => t.inRow.plan_cost * k <= t.hourCost)) {
+            for (const t of trimmed) t.inRow.plan_cost = t.inRow.plan_cost * k;
+          }
+        }
+      }
+      // The rest of the boundary hour belongs to the previous period.
+      for (const t of trimmed) {
+        const inRow = t.inRow;
+        const preKey = `${inRow.model}|pre`;
+        let preRow = splitByModel.get(preKey);
+        if (!preRow) {
+          preRow = { usage_date: inRow.usage_date, model: inRow.model, credits_consumed: 0, deriveCredits: false, cycle_part: "pre" };
+          for (const f of SUM_FIELDS) preRow[f] = 0;
+          splitByModel.set(preKey, preRow);
+        }
+        for (const f of SUM_FIELDS) preRow[f] += t.before.fields[f] - inRow[f];
+        if (!preRow.deriveCredits) preRow.credits_consumed += t.before.credits - inRow.credits_consumed;
+      }
+    }
+  }
+
+  const rowsForEnrich = [];
+  for (const r of rawRows) {
+    if (r.usage_date !== cycleStartDateIst || !splittable.has(r.model)) { rowsForEnrich.push(r); continue; }
+    const inRow = splitByModel.get(`${r.model}|in`);
+    const preRow = splitByModel.get(`${r.model}|pre`);
     if (preRow && preRow.requests_count > 0) rowsForEnrich.push(preRow);
     if (inRow && inRow.requests_count > 0) rowsForEnrich.push(inRow);
   }
@@ -2577,7 +2681,6 @@ async function getDashboardAggregates(db, edgeColo = "UNKNOWN", opts = {}) {
   // Compute 5-Hour & Weekly Rolling Windows. Authoritative CC windowLimits
   // (cached at sync time) override the ledger estimate when present.
   const windowLimits = safeJsonParse(metaMap.window_limits_json, null);
-  const byModelPeriod = safeJsonParse(metaMap.cc_by_model_json, null);
   const rollingWindows = computeRollingWindows(ledgerMap, catalogMap, plan, windowLimits, byModelPeriod);
 
   // Billing cycle end (periodStart is computed above, with the boundary split).
@@ -2598,8 +2701,8 @@ async function getDashboardAggregates(db, edgeColo = "UNKNOWN", opts = {}) {
   // Rows belonging to the active billing cycle, for cycle-level break-even & ROI.
   // The boundary day's "pre" half belongs to the previous period.
   const cycleRows = enrichedRows.filter(r => r.usage_date >= cycleStartDateIst && r.cycle_part !== "pre");
-  const cyclePoolUsedPct = Number(Math.min(100, cycleRows.reduce((s, r) => s + Number(r.pool_drain_pct || 0), 0)).toFixed(1));
-  const cyclePoolRemainingPct = Number(Math.max(0, 100 - cyclePoolUsedPct).toFixed(1));
+  const cyclePoolUsedPct = Number(Math.min(100, cycleRows.reduce((s, r) => s + Number(r.pool_drain_pct || 0), 0)).toFixed(2));
+  const cyclePoolRemainingPct = Number(Math.max(0, 100 - cyclePoolUsedPct).toFixed(2));
   const poolRemainingRealUsd = Number(((cyclePoolRemainingPct / 100) * paidUsd).toFixed(2));
 
   const trackedApiValueExtracted = cycleRows.reduce((s, r) => s + Number(r.plan_cost || 0), 0);
