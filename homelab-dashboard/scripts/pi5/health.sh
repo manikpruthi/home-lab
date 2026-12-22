@@ -109,7 +109,7 @@ ping_probe() {
 
 ok_or_x dns_ok 127.0.0.1         > "$T/dns4" &
 ok_or_x dns_ok "$DNS6_SERVER"    > "$T/dns6" &
-ping_probe 1.1.1.1 "$T/ip4" "✓" "✗" &
+( ping_probe 1.1.1.1 "$T/ip4" "✓" "✗" && grep -q "✓" "$T/ip4" || ping_probe 8.8.8.8 "$T/ip4" "✓" "✗" ) &
 ok_or_x ip6_ok                   > "$T/ip6" &
 for i in "${!VM_IPS[@]}"; do
     ping_probe "${VM_IPS[$i]}" "$T/vm$((i+1))" REACHABLE UNREACHABLE &
