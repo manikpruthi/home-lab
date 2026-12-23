@@ -97,9 +97,9 @@ STEAL=$(awk -v st=$((CPU_ST - PREV_ST)) -v t=$((CPU_TOT - PREV_TOT)) 'BEGIN { pr
 # ---------------- BACKGROUND PROBES ----------------
 T=$(mktemp -d /tmp/vm_health.XXXXXX)
 trap 'rm -rf "$T"' EXIT
-# One ping: state to $T/ping, round-trip ms to $T/ping_ms
-(if R=$(ping -c1 -W2 "$PI_TUNNEL_IP" 2>/dev/null); then echo "REACHABLE"; else echo "UNREACHABLE"; fi > "$T/ping"
- grep -oP 'time=\K[0-9.]+' <<< "$R" > "$T/ping_ms") &
+# Three pings: state to $T/ping, avg round-trip ms to $T/ping_ms
+(if R=$(ping -c3 -W2 "$PI_TUNNEL_IP" 2>/dev/null); then echo "REACHABLE"; else echo "UNREACHABLE"; fi > "$T/ping"
+ grep -oP 'rtt min/avg/max/mdev = [0-9.]+/\K[0-9.]+' <<< "$R" > "$T/ping_ms") &
 
 # ---------------- CACHE PARSING (LIFETIME & DAILY) ----------------
 TEMP_LOG="$CACHE_DIR/temp_hit_rate.log"
