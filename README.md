@@ -16,7 +16,7 @@ Personal monorepo — a collection of my projects, each in its own folder.
 The following projects used to live in this monorepo and have been split out into their own repositories:
 
 - [mac-explorer](https://github.com/manikpruthi/mac-explorer) — Mac Explorer: native Swift/AppKit macOS file manager.
-- [clipboard](https://github.com/manikpruthi/clipboard) — Clipboard Win: native macOS menu bar clipboard history app.
+- [mac-clipboard](https://github.com/manikpruthi/mac-clipboard) — Mac Clipboard: native macOS menu bar clipboard history app.
 
 ## Conventions
 
