@@ -91,12 +91,18 @@ refresh_smart() {
     local name=$1 dev=$2 cache="$SMART_CACHE/$1"
     [[ -b "$dev" ]] || return
     if [[ ! -f "$cache" || $(($(date +%s) - $(stat -c %Y "$cache"))) -gt 600 ]]; then
-        if [[ "$name" == "boot" ]]; then
-            sudo smartctl -d sntrealtek -a "$dev" > "$cache.tmp" 2>/dev/null || sudo smartctl -a "$dev" > "$cache.tmp" 2>/dev/null
-        else
-            sudo smartctl -A "$dev" > "$cache.tmp" 2>/dev/null || sudo smartctl -A -d sat "$dev" > "$cache.tmp" 2>/dev/null
-        fi
-        mv "$cache.tmp" "$cache"
+        local lock="$SMART_CACHE/$name.lock" tmp="$cache.tmp.$$" rc=0
+        (
+            flock -n 9 || exit 0
+            if [[ "$name" == "boot" ]]; then
+                sudo timeout 5 smartctl -d sntrealtek -a "$dev" > "$tmp" 2>/dev/null || rc=$?
+                [[ ! -s "$tmp" && $rc -ne 124 ]] && sudo timeout 5 smartctl -a "$dev" > "$tmp" 2>/dev/null
+            else
+                sudo timeout 5 smartctl -A -d sat "$dev" > "$tmp" 2>/dev/null || rc=$?
+                [[ ! -s "$tmp" && $rc -ne 124 ]] && sudo timeout 5 smartctl -A "$dev" > "$tmp" 2>/dev/null
+            fi
+            if [[ -s "$tmp" ]]; then mv "$tmp" "$cache"; else rm -f "$tmp"; fi
+        ) 9>"$lock"
     fi
 }
 
