@@ -8,8 +8,19 @@ node_modules/
 # Local secrets (never commit the real file — only the .example template)
 .dev.vars
 
-# Local Command Code config (project skills, taste learnings)
+# Local agent config, rules, and generated output
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+.cursorrules
+.claude/
+.codex/
+.gemini/
+.cursor/
+.agents/
 .commandcode/
+brag-output/
+brag-output-*/
 
 # Logs
 *.log
