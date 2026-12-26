@@ -96,7 +96,7 @@ A billing period starts at a timestamp (`billing_summary_json.periodStart`, e.g.
 commandcode-usage-tracker/
 ├── worker.js            # The entire Worker: API + sync engine + dashboard UI
 ├── schema.sql           # One-time D1 bootstrap (CREATE TABLEs + optional indexes)
-├── wrangler.toml        # Worker name, cron schedule, D1 binding
+├── wrangler.toml        # Worker config template (copy to wrangler.live.toml, git-ignored)
 ├── package.json         # npm scripts (dev / deploy / db:init)
 ├── .dev.vars.example    # Template for local secrets (copy to .dev.vars, never commit)
 ├── LICENSE              # MIT
@@ -119,16 +119,17 @@ cd commandcode-usage-tracker
 # 2. Install the deploy CLI
 npm install
 
-# 3. Bootstrap the D1 schema. wrangler.toml already binds the live cc-usage-db;
-#    for your own instance run `npx wrangler d1 create cc-usage-db` first and
-#    paste the returned database_id into wrangler.toml.
+# 3. Copy wrangler.toml to wrangler.live.toml (git-ignored) and bind your D1 database.
+#    For a new instance run `npx wrangler d1 create cc-usage-db` first and paste
+#    the returned database_id into wrangler.live.toml.
+cp wrangler.toml wrangler.live.toml
 npm run db:init        # runs schema.sql against the remote cc-usage-db
 
 # 4. Set production secrets (Dashboard → Worker → Settings → Variables and Secrets)
 #    ADMIN_USER, ADMIN_PASS, CC_COOKIE, CC_API_KEY  (+ optional CC_PLAN, PLAN_PAID_USD)
 
 # 5. Deploy (cron triggers the first sync automatically)
-npm run deploy         # deploys the cc-tracker worker, custom domain only
+npm run deploy:live    # deploys the cc-tracker worker from wrangler.live.toml, custom domain only
 
 # Local development (uses .dev.vars for secrets):
 cp .dev.vars.example .dev.vars   # then fill in your values
@@ -233,7 +234,7 @@ DROP TABLE IF EXISTS cc_seen_requests;
 
 ```bash
 npm run dev      # local worker with .dev.vars
-npm run deploy   # deploy to production
+npm run deploy:live    # deploy to production using wrangler.live.toml
 npm run db:init        # run schema.sql against the remote (production) D1 — idempotent
 npm run db:init:local  # same, against the local dev D1 used by `npm run dev`
 ```

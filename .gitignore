@@ -4,6 +4,7 @@ node_modules/
 # Wrangler / Cloudflare
 .wrangler/
 .wrangler.toml
+wrangler.live.toml
 
 # Local secrets (never commit the real file — only the .example template)
 .dev.vars

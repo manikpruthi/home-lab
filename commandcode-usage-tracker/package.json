@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "deploy:live": "wrangler deploy -c wrangler.live.toml",
     "db:init": "wrangler d1 execute cc-usage-db --remote --file=./schema.sql",
     "db:init:local": "wrangler d1 execute cc-usage-db --local --file=./schema.sql"
   },
